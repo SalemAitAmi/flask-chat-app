@@ -1,12 +1,11 @@
 #!/usr/bin/python3
 import logging
 from werkzeug.security import generate_password_hash
-from datetime import datetime, timedelta
-from typing import List, Dict, Optional, Tuple, Union
-import json
+from datetime import datetime
+from typing import List, Dict, Optional
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import and_, or_, func, desc
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func, desc
+
 
 # Initialize SQLAlchemy
 db = SQLAlchemy()
@@ -20,6 +19,10 @@ class User(db.Model):
     password = db.Column(db.String(256), nullable=False)
     timezone = db.Column(db.String(64), nullable=False, default='UTC')
     created_at = db.Column(db.Integer, default=lambda: int(datetime.now().timestamp()))
+    
+    # E2E Encryption fields
+    public_key_bundle = db.Column(db.Text)  # JSON serialized PublicKeyBundle
+    passphrase_salt = db.Column(db.LargeBinary)  # Salt for passphrase-based key derivation
     
     # Relationships
     sent_messages = db.relationship('Message', backref='sender', lazy='dynamic', foreign_keys='Message.sender_id')
@@ -43,6 +46,9 @@ class Conversation(db.Model):
     is_group_chat = db.Column(db.Boolean, default=False)
     created_at = db.Column(db.Integer, nullable=False)
     last_message_at = db.Column(db.Integer, index=True)
+    
+    # E2E Encryption fields
+    salt_nonce = db.Column(db.LargeBinary)  # Random nonce for master seed derivation
     
     # Relationships
     messages = db.relationship('Message', backref='conversation', lazy='dynamic', cascade='all, delete-orphan')
@@ -81,6 +87,9 @@ class Message(db.Model):
     message = db.Column(db.Text, nullable=False)
     timestamp = db.Column(db.Integer, default=lambda: int(datetime.now().timestamp()), index=True)
     
+    # E2E Encryption fields
+    message_counter = db.Column(db.Integer, nullable=False, default=0)  # For HKDF chain
+    
     # Add composite index for performance
     __table_args__ = (
         db.Index('idx_msg_convid_time', 'conversation_id', 'timestamp'),
@@ -93,7 +102,8 @@ class Message(db.Model):
             'sender_id': self.sender_id,
             'sender': self.sender.username,
             'message': self.message,
-            'timestamp': self.timestamp
+            'timestamp': self.timestamp,
+            'counter': self.message_counter
         }
 
 
@@ -125,146 +135,8 @@ class ChatDatabase:
         logging.info("Database indexes created successfully.")
 
     def generateSampleData(self):
-        """Generate sample data for testing."""
-        from utils import encrypt_message, get_key
-        
-        try:
-            secret_key = get_key('secret.key')
-            
-            # Default users with plain text passwords.
-            users = [
-                ('Alice', 'alice'),
-                ('Boby', 'boby'),
-                ('Ryan', 'ryan'),
-                ('Samy', 'samy'),
-                ('Ted', 'ted'),
-                ('Admin', 'admin')
-            ]
-            
-            # Add users
-            user_objects = {}
-            for username, password in users:
-                existing_user = User.query.filter_by(username=username).first()
-                if not existing_user:
-                    hashed_pw = generate_password_hash(password)
-                    user = User(username=username, password=hashed_pw)
-                    db.session.add(user)
-                    db.session.flush()  # Get the ID
-                    user_objects[username] = user
-                else:
-                    user_objects[username] = existing_user
-            
-            # Create sample direct conversation between Alice and Boby
-            alice = user_objects['Alice']
-            boby = user_objects['Boby']
-            
-            now = datetime.now()
-            timestamp = int(now.timestamp())
-            
-            # Create conversation
-            conv = Conversation(is_group_chat=False, created_at=timestamp)
-            db.session.add(conv)
-            db.session.flush()
-            
-            # Add participants
-            participant1 = ConversationParticipant(
-                conversation_id=conv.id, 
-                user_id=alice.id, 
-                joined_at=timestamp
-            )
-            participant2 = ConversationParticipant(
-                conversation_id=conv.id, 
-                user_id=boby.id, 
-                joined_at=timestamp
-            )
-            db.session.add(participant1)
-            db.session.add(participant2)
-            
-            # Create message samples
-            message_samples = [
-                # Today
-                {"date": now, "sender": alice, "message": "Hi Boby, how are you today?"},
-                {"date": now - timedelta(minutes=5), "sender": boby, "message": "I'm great! Just finishing up some work."},
-                {"date": now - timedelta(minutes=3), "sender": alice, "message": "Can we meet later?"},
-                {"date": now - timedelta(minutes=2), "sender": boby, "message": "Sure, how about 6pm?"},
-                
-                # Yesterday
-                {"date": now - timedelta(days=1, hours=2), "sender": alice, "message": "Did you finish the report?"},
-                {"date": now - timedelta(days=1, hours=1, minutes=55), "sender": boby, "message": "Yes, sent it to you by email."},
-                
-                # Previous week
-                {"date": now - timedelta(days=3, hours=8), "sender": alice, "message": "Don't forget the meeting at 3pm."},
-                {"date": now - timedelta(days=3, hours=7), "sender": boby, "message": "I'll be there!"},
-            ]
-            
-            # Insert messages
-            last_timestamp = 0
-            for item in message_samples:
-                timestamp = int(item["date"].timestamp())
-                encrypted_message = encrypt_message(item["message"], secret_key)
-                msg = Message(
-                    conversation_id=conv.id,
-                    sender_id=item["sender"].id,
-                    message=encrypted_message,
-                    timestamp=timestamp
-                )
-                db.session.add(msg)
-                last_timestamp = max(last_timestamp, timestamp)
-            
-            # Update last message timestamp
-            conv.last_message_at = last_timestamp
-            
-            # Create a group chat with Alice, Ryan, and Ted
-            ryan = user_objects['Ryan']
-            ted = user_objects['Ted']
-            
-            group_timestamp = int((now - timedelta(days=2)).timestamp())
-            group_conv = Conversation(
-                name="Project Team",
-                is_group_chat=True,
-                created_at=group_timestamp
-            )
-            db.session.add(group_conv)
-            db.session.flush()
-            
-            # Add participants
-            for user in [alice, ryan, ted]:
-                participant = ConversationParticipant(
-                    conversation_id=group_conv.id,
-                    user_id=user.id,
-                    joined_at=group_timestamp
-                )
-                db.session.add(participant)
-            
-            # Add some group messages
-            group_messages = [
-                {"date": now - timedelta(days=2), "sender": alice, "message": "Welcome to the project team chat!"},
-                {"date": now - timedelta(days=1, hours=20), "sender": ryan, "message": "Thanks for adding me!"},
-                {"date": now - timedelta(days=1, hours=19), "sender": ted, "message": "Great to be here."},
-                {"date": now - timedelta(hours=3), "sender": alice, "message": "Meeting tomorrow at 10am"},
-                {"date": now - timedelta(hours=2), "sender": ryan, "message": "I'll be there"},
-            ]
-            
-            last_group_timestamp = 0
-            for item in group_messages:
-                timestamp = int(item["date"].timestamp())
-                encrypted_message = encrypt_message(item["message"], secret_key)
-                msg = Message(
-                    conversation_id=group_conv.id,
-                    sender_id=item["sender"].id,
-                    message=encrypted_message,
-                    timestamp=timestamp
-                )
-                db.session.add(msg)
-                last_group_timestamp = max(last_group_timestamp, timestamp)
-            
-            group_conv.last_message_at = last_group_timestamp
-            
-            db.session.commit()
-            logging.info("Sample data generated successfully.")
-        except Exception as e:
-            logging.error(f"Error generating sample data: {e}")
-            db.session.rollback()
+        """Sample data generation is now handled client-side for E2E encryption."""
+        logging.info("Sample data generation skipped - handled client-side for E2E encryption.")
 
     # Helper functions (unexposed)
     def _getUserIdFromUsername(self, username: str) -> Optional[int]:
@@ -364,6 +236,87 @@ class ChatDatabase:
         except Exception as e:
             logging.error(f"Error getting group chat {chat_id}: {e}")
             return None
+
+    # E2E Encryption API methods
+    def setUserPublicKeyBundle(self, username: str, public_key_bundle_json: str, passphrase_salt: bytes) -> bool:
+        """Store a user's public key bundle and passphrase salt."""
+        try:
+            user = User.query.filter_by(username=username).first()
+            if not user:
+                logging.error(f"User {username} not found when setting public key bundle")
+                return False
+            
+            user.public_key_bundle = public_key_bundle_json
+            user.passphrase_salt = passphrase_salt
+            db.session.commit()
+            logging.debug(f"Public key bundle set for user {username}")
+            return True
+        except Exception as e:
+            logging.error(f"Error setting public key bundle for {username}: {e}")
+            db.session.rollback()
+            return False
+    
+    def getUserPublicKeyBundle(self, username: str) -> Optional[str]:
+        """Get a user's public key bundle JSON."""
+        try:
+            user = User.query.filter_by(username=username).first()
+            if user and user.public_key_bundle:
+                return user.public_key_bundle
+            return None
+        except Exception as e:
+            logging.error(f"Error getting public key bundle for {username}: {e}")
+            return None
+    
+    def getUserPassphraseSalt(self, username: str) -> Optional[bytes]:
+        """Get a user's passphrase salt."""
+        try:
+            user = User.query.filter_by(username=username).first()
+            if user and user.passphrase_salt:
+                return user.passphrase_salt
+            return None
+        except Exception as e:
+            logging.error(f"Error getting passphrase salt for {username}: {e}")
+            return None
+    
+    def setChatSaltNonce(self, conversation_id: int, salt_nonce: bytes) -> bool:
+        """Set the salt nonce for a conversation."""
+        try:
+            conv = Conversation.query.get(conversation_id)
+            if not conv:
+                logging.error(f"Conversation {conversation_id} not found")
+                return False
+            
+            conv.salt_nonce = salt_nonce
+            db.session.commit()
+            logging.debug(f"Salt nonce set for conversation {conversation_id}")
+            return True
+        except Exception as e:
+            logging.error(f"Error setting salt nonce for conversation {conversation_id}: {e}")
+            db.session.rollback()
+            return False
+    
+    def getChatSaltNonce(self, conversation_id: int) -> Optional[bytes]:
+        """Get the salt nonce for a conversation."""
+        try:
+            conv = Conversation.query.get(conversation_id)
+            if conv and conv.salt_nonce:
+                return conv.salt_nonce
+            return None
+        except Exception as e:
+            logging.error(f"Error getting salt nonce for conversation {conversation_id}: {e}")
+            return None
+    
+    def getNextMessageCounter(self, conversation_id: int) -> int:
+        """Get the next message counter for a conversation."""
+        try:
+            last_message = Message.query.filter_by(conversation_id=conversation_id).order_by(Message.message_counter.desc()).first()
+            if last_message:
+                return last_message.message_counter + 1
+            else:
+                return 0
+        except Exception as e:
+            logging.error(f"Error getting next message counter for conversation {conversation_id}: {e}")
+            return 0
 
     # Public API methods
     def addUser(self, username: str, password: str) -> bool:
@@ -525,11 +478,16 @@ class ChatDatabase:
             # Create new conversation
             is_group = len(users) > 2
             from utils import get_utc_timestamp
+            from e2e_crypto import E2ECryptoManager
             timestamp = get_utc_timestamp()
+            
+            # Generate salt nonce for E2E encryption
+            salt_nonce = E2ECryptoManager.generate_chat_nonce()
             
             conv = Conversation(
                 is_group_chat=is_group,
-                created_at=timestamp
+                created_at=timestamp,
+                salt_nonce=salt_nonce
             )
             db.session.add(conv)
             db.session.flush()  # Get the ID
@@ -617,7 +575,7 @@ class ChatDatabase:
             db.session.rollback()
             return False
 
-    def appendMessage(self, conversation_id: int, sender_username: str, message: str) -> bool:
+    def appendMessage(self, conversation_id: int, sender_username: str, message: str, message_counter: Optional[int] = None) -> bool:
         """
         Append a new message to a conversation.
         
@@ -650,11 +608,16 @@ class ChatDatabase:
             from utils import get_utc_timestamp
             timestamp = get_utc_timestamp()
             
+            # Get message counter if not provided
+            if message_counter is None:
+                message_counter = self.getNextMessageCounter(conversation_id)
+            
             msg = Message(
                 conversation_id=conversation_id,
                 sender_id=sender.id,
                 message=message,
-                timestamp=timestamp
+                timestamp=timestamp,
+                message_counter=message_counter
             )
             db.session.add(msg)
             

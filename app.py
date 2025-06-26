@@ -96,10 +96,15 @@ def register():
         data = request.json
         username = data.get('username')
         password = data.get('password')
+        public_key_bundle = data.get('public_key_bundle')
+        passphrase_salt = data.get('passphrase_salt')
         
         # Basic validation
         if not username or not password:
             return jsonify({'status': 'BAD', 'message': 'Username and password are required'}), 400
+        
+        if not public_key_bundle or not passphrase_salt:
+            return jsonify({'status': 'BAD', 'message': 'E2E encryption data is required'}), 400
         
         if len(username) < 3:
             return jsonify({'status': 'BAD', 'message': 'Username must be at least 3 characters long'}), 400
@@ -108,9 +113,21 @@ def register():
             return jsonify({'status': 'BAD', 'message': 'Password must be at least 6 characters long'}), 400
         
         try:
+            # Decode passphrase salt from base64
+            import base64
+            import json
+            passphrase_salt_bytes = base64.b64decode(passphrase_salt)
+            public_key_bundle_json = json.dumps(public_key_bundle)
+            
+            # Add user
             if get_chatdb().addUser(username, password):
-                logging.info(f"User {username} registered successfully.")
-                return jsonify({'status': 'OK', 'message': 'Registration successful'})
+                # Set E2E encryption data
+                if get_chatdb().setUserPublicKeyBundle(username, public_key_bundle_json, passphrase_salt_bytes):
+                    logging.info(f"User {username} registered successfully with E2E encryption.")
+                    return jsonify({'status': 'OK', 'message': 'Registration successful'})
+                else:
+                    logging.error(f"Failed to set E2E data for {username}")
+                    return jsonify({'status': 'ERROR', 'message': 'Failed to set up encryption'}), 500
             else:
                 return jsonify({'status': 'BAD', 'message': 'Username already exists'}), 400
         except Exception as e:
@@ -124,6 +141,63 @@ def logout():
     logout_user()
     session.clear()
     return redirect(url_for('login'))
+
+# E2E Encryption API Routes
+
+@app.route('/api/e2e/public_key/<username>', methods=['GET'])
+@login_required
+def get_user_public_key(username):
+    """Get a user's public key bundle."""
+    try:
+        public_key_bundle_json = get_chatdb().getUserPublicKeyBundle(username)
+        if public_key_bundle_json:
+            import json
+            public_key_bundle = json.loads(public_key_bundle_json)
+            return jsonify({'status': 'OK', 'public_key_bundle': public_key_bundle})
+        else:
+            return jsonify({'status': 'ERROR', 'message': 'User public key not found'}), 404
+    except Exception as e:
+        logging.error(f"Error getting public key for {username}: {e}")
+        return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
+
+@app.route('/api/e2e/chat_nonce/<int:chat_id>', methods=['GET'])
+@login_required
+def get_chat_nonce(chat_id):
+    """Get the salt nonce for a chat."""
+    try:
+        # Verify user has access to this chat
+        user_chats = get_chatdb().getUserChats(session['username'])
+        if chat_id not in user_chats:
+            return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
+        
+        salt_nonce = get_chatdb().getChatSaltNonce(chat_id)
+        if salt_nonce:
+            import base64
+            return jsonify({'status': 'OK', 'salt_nonce': base64.b64encode(salt_nonce).decode('utf-8')})
+        else:
+            return jsonify({'status': 'ERROR', 'message': 'Chat nonce not found'}), 404
+    except Exception as e:
+        logging.error(f"Error getting chat nonce for {chat_id}: {e}")
+        return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
+
+@app.route('/api/e2e/passphrase_salt/<username>', methods=['GET'])
+@login_required
+def get_user_passphrase_salt(username):
+    """Get a user's passphrase salt (only for the requesting user)."""
+    try:
+        # Only allow users to get their own salt
+        if username != session['username']:
+            return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
+        
+        salt = get_chatdb().getUserPassphraseSalt(username)
+        if salt:
+            import base64
+            return jsonify({'status': 'OK', 'passphrase_salt': base64.b64encode(salt).decode('utf-8')})
+        else:
+            return jsonify({'status': 'ERROR', 'message': 'Passphrase salt not found'}), 404
+    except Exception as e:
+        logging.error(f"Error getting passphrase salt for {username}: {e}")
+        return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
 
 # API Routes
 
@@ -140,10 +214,15 @@ def get_user_chats():
         for chat_id in chat_ids:
             chat_data = get_chatdb().getChat(chat_id)
             if chat_data:
-                # Decrypt the last message for preview
+                # Parse the last message for preview (client will decrypt)
                 if chat_data['messages']:
                     last_msg = chat_data['messages'][-1].copy()
-                    last_msg['message'] = decrypt_message(last_msg['message'], app.config['SECRET_KEY'])
+                    import json
+                    try:
+                        last_msg['encrypted_message'] = json.loads(last_msg['message'])
+                    except json.JSONDecodeError:
+                        last_msg['encrypted_message'] = None
+                        last_msg['legacy_message'] = last_msg['message']
                     chat_data['last_message'] = last_msg
                 else:
                     chat_data['last_message'] = None
@@ -171,10 +250,6 @@ def get_chat(chat_id):
         if not chat_data:
             return jsonify({'status': 'ERROR', 'message': 'Chat not found'}), 404
         
-        # Decrypt messages
-        for msg in chat_data['messages']:
-            msg['message'] = decrypt_message(msg['message'], app.config['SECRET_KEY'])
-        
         return jsonify({'status': 'OK', 'chat': chat_data})
     except Exception as e:
         logging.error(f"Error getting chat {chat_id}: {e}")
@@ -188,22 +263,27 @@ def send_message():
     try:
         data = request.json
         chat_id = data.get('chat_id')
-        message = data.get('message')
+        encrypted_message = data.get('encrypted_message')  # Now expecting pre-encrypted message from client
+        message_counter = data.get('message_counter')
         
-        if not message or not message.strip():
-            return jsonify({'status': 'BAD', 'message': 'Empty message'}), 400
+        if not encrypted_message:
+            return jsonify({'status': 'BAD', 'message': 'Encrypted message required'}), 400
         
         if not chat_id:
             return jsonify({'status': 'BAD', 'message': 'Chat ID required'}), 400
+        
+        if message_counter is None:
+            return jsonify({'status': 'BAD', 'message': 'Message counter required'}), 400
         
         # Verify user has access to this chat
         user_chats = get_chatdb().getUserChats(session['username'])
         if chat_id not in user_chats:
             return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
         
-        # Encrypt and save message
-        encrypted_msg = encrypt_message(message, app.config['SECRET_KEY'])
-        if not get_chatdb().appendMessage(chat_id, session['username'], encrypted_msg):
+        # Store encrypted message with counter (no server-side encryption/decryption)
+        import json
+        encrypted_msg_json = json.dumps(encrypted_message)
+        if not get_chatdb().appendMessage(chat_id, session['username'], encrypted_msg_json, message_counter):
             return jsonify({'status': 'ERROR', 'message': 'Failed to save message'}), 500
         
         # Get chat participants for WebSocket notification
@@ -212,14 +292,15 @@ def send_message():
         # Send current timestamp
         current_timestamp = get_utc_timestamp()
         
-        # Emit to all participants via WebSocket
+        # Emit to all participants via WebSocket (send encrypted message)
         socketio.emit(
             'new_message',
             {
                 'chat_id': chat_id,
                 'sender': session['username'],
                 'sender_id': session['user_id'],
-                'message': message,
+                'encrypted_message': encrypted_message,
+                'counter': message_counter,
                 'timestamp': current_timestamp
             },
             room=f'chat_{chat_id}'
@@ -357,36 +438,37 @@ def chat_select():
 def chat_view(chat_id):
     """Individual chat view."""
     try:
-        # Verify user has access
         user_chats = get_chatdb().getUserChats(session['username'])
         if chat_id not in user_chats:
             return render_template('error.html', 
-                                 message="You don't have access to this chat",
-                                 return_url=url_for('chat_select'))
-        
+                                   message="You don't have access to this chat",
+                                   return_url=url_for('chat_select'))
+
         chat_data = get_chatdb().getChat(chat_id)
         if not chat_data:
             return render_template('error.html', 
-                                 message="Chat not found",
-                                 return_url=url_for('chat_select'))
-        
-        # Decrypt messages
-        for msg in chat_data['messages']:
-            msg['message'] = decrypt_message(msg['message'], app.config['SECRET_KEY'])
-        
+                                   message="Chat not found",
+                                   return_url=url_for('chat_select'))
+
         return render_template('chat.html', 
-                             chat_data=chat_data,
-                             username=session['username'],
-                             user_id=session['user_id'])
+                               chat_data=chat_data,
+                               username=session['username'],
+                               user_id=session['user_id'])
     except Exception as e:
         logging.error(f"Error loading chat {chat_id}: {e}")
         return render_template('error.html', message="Error loading chat"), 500
+
 
 @app.route('/new_chat')
 @login_required
 def new_chat():
     """New chat creation page."""
     return render_template('new_chat.html', username=session['username'])
+
+@app.route('/sample_data')
+def sample_data():
+    """Sample data generation page."""
+    return render_template('sample_data.html')
 
 # WebSocket handlers
 

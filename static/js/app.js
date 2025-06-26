@@ -2,6 +2,16 @@ document.addEventListener('DOMContentLoaded', () => {
     // Current timezone
     const LOCAL_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
+    // Global state
+    let currentUser = null;
+    let currentChat = null;
+    let socket = null;
+    let cryptoState = {
+        initialized: false,
+        keyPair: null,
+        conversations: new Map(), // chat_id -> { masterSeed, lastMessage, nonce }
+    };
+
     async function syncTimezoneWithBackend() {
         if (localStorage.getItem('tz_synced') === LOCAL_TZ) return;
 
@@ -14,6 +24,302 @@ document.addEventListener('DOMContentLoaded', () => {
             localStorage.setItem('tz_synced', LOCAL_TZ);
         } catch (err) {
             console.warn('Could not sync time-zone:', err);
+        }
+    }
+
+    // Utility function to show messages
+    function showMessage(message, isError = false) {
+        const alertDiv = document.createElement('div');
+        alertDiv.className = `fixed top-4 right-4 p-4 rounded-md z-50 ${isError ? 'bg-red-600' : 'bg-green-600'} text-white`;
+        alertDiv.textContent = message;
+        document.body.appendChild(alertDiv);
+        setTimeout(() => {
+            document.body.removeChild(alertDiv);
+        }, 3000);
+    }
+
+    async function promptForPassphrase(message = "Please enter your E2E encryption passphrase:") {
+        return new Promise((resolve) => {
+            const modal = document.createElement('div');
+            modal.className = 'fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50';
+            modal.innerHTML = `
+                <div class="bg-gray-800 p-6 rounded-lg max-w-md w-full mx-4">
+                    <h3 class="text-lg font-bold text-white mb-4">E2E Encryption</h3>
+                    <p class="text-gray-300 mb-4">${message}</p>
+                    <input type="password" id="passphrase-input" 
+                           class="w-full px-3 py-2 border border-gray-600 rounded-md bg-gray-700 text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                           placeholder="Enter passphrase">
+                    <div class="mt-4 flex space-x-3">
+                        <button id="passphrase-ok" class="bg-blue-500 hover:bg-blue-600 text-white px-4 py-2 rounded">OK</button>
+                        <button id="passphrase-cancel" class="bg-gray-500 hover:bg-gray-600 text-white px-4 py-2 rounded">Cancel</button>
+                    </div>
+                </div>
+            `;
+
+            document.body.appendChild(modal);
+
+            const input = modal.querySelector('#passphrase-input');
+            const okBtn = modal.querySelector('#passphrase-ok');
+            const cancelBtn = modal.querySelector('#passphrase-cancel');
+
+            input.focus();
+
+            const cleanup = () => document.body.removeChild(modal);
+
+            okBtn.onclick = () => {
+                const passphrase = input.value.trim();
+                cleanup();
+                resolve(passphrase || null);
+            };
+
+            cancelBtn.onclick = () => {
+                cleanup();
+                resolve(null);
+            };
+
+            input.onkeypress = (e) => {
+                if (e.key === 'Enter') okBtn.click();
+                if (e.key === 'Escape') cancelBtn.click();
+            };
+        });
+    }
+
+    async function initCrypto(username) {
+        if (!username) {
+            console.error('initCrypto called with null/undefined username');
+            return false;
+        }
+
+        if (cryptoState.initialized) {
+            console.log('Crypto already initialized');
+            return true;
+        }
+        
+        try {
+            // Get stored passphrase or prompt for it
+            let passphrase = e2eCrypto.getStoredE2EPassphrase();
+            
+            if (!passphrase) {
+                passphrase = await promptForPassphrase("Enter your E2E passphrase to unlock encryption:");
+                if (!passphrase) {
+                    showMessage("E2E encryption setup cancelled", true);
+                    return false;
+                }
+            }
+
+            // Get user's salt and public key
+            const saltResponse = await fetch(`/api/e2e/passphrase_salt/${username}`);
+            const publicKeyResponse = await fetch(`/api/e2e/public_key/${username}`);
+            
+            if (saltResponse.status !== 200 || publicKeyResponse.status !== 200) {
+                showMessage("E2E encryption not set up. Please register again.", true);
+                return false;
+            }
+
+            const saltData = await saltResponse.json();
+            const publicKeyData = await publicKeyResponse.json();
+            
+            const salt = e2eCrypto.base64ToArrayBuffer(saltData.passphrase_salt);
+            
+            // Validate passphrase by comparing public keys
+            const isValid = e2eCrypto.validatePassphraseWithPublicKey(
+                passphrase, 
+                salt, 
+                publicKeyData.public_key_bundle
+            );
+            
+            if (!isValid) {
+                e2eCrypto.clearStoredE2EPassphrase();
+                showMessage("Invalid passphrase. Please try again.", true);
+                return await initCrypto(username); // Retry
+            }
+
+            // Derive keypair
+            const keyPair = await e2eCrypto.deriveKeyPairFromPassphrase(passphrase, salt);
+            cryptoState.keyPair = keyPair;
+            e2eCrypto.storeE2EPassphrase(passphrase);
+
+            // Get all user's chats
+            const chatsResponse = await fetch('/api/chats');
+            if (chatsResponse.status !== 200) {
+                throw new Error('Failed to fetch chats');
+            }
+
+            const chatsData = await chatsResponse.json();
+            if (chatsData.status !== 'OK') {
+                throw new Error('Failed to fetch chats');
+            }
+
+            // Initialize crypto for each chat
+            for (const chat of chatsData.chats) {
+                try {
+                    // Find the other participant for direct chats
+                    const otherParticipant = chat.participants.find(p => p.username !== username);
+                    if (!otherParticipant) continue;
+
+                    // Get other user's public key
+                    const pkResponse = await fetch(`/api/e2e/public_key/${otherParticipant.username}`);
+                    if (pkResponse.status !== 200) continue;
+                    
+                    const pkData = await pkResponse.json();
+                    if (pkData.status !== 'OK') continue;
+
+                    // Get chat nonce
+                    const nonceResponse = await fetch(`/api/e2e/chat_nonce/${chat.id}`);
+                    if (nonceResponse.status !== 200) continue;
+                    
+                    const nonceData = await nonceResponse.json();
+                    if (nonceData.status !== 'OK') continue;
+
+                    // Import other user's public key
+                    const otherPublicKey = await e2eCrypto.importPublicKeyFromBundle(pkData.public_key_bundle);
+
+                    // Compute shared secret
+                    const sharedSecret = await e2eCrypto.computeSharedSecret(keyPair, otherPublicKey);
+
+                    // Derive master seed
+                    const nonce = e2eCrypto.base64ToArrayBuffer(nonceData.salt_nonce);
+                    const masterSeed = await e2eCrypto.deriveMasterSeed(sharedSecret, chat.id.toString(), nonce);
+
+                    let highestCounter = 0;
+                    if (chat.messages && chat.messages.length > 0) {
+                        // Find the highest counter in existing messages
+                        for (const msg of chat.messages) {
+                            if (msg.message) {
+                                try {
+                                    const encryptedMsg = JSON.parse(msg.message);
+                                    if (encryptedMsg.counter !== undefined && encryptedMsg.counter > highestCounter) {
+                                        highestCounter = encryptedMsg.counter;
+                                    }
+                                } catch (e) {
+                                    console.error('Error parsing message:', e);
+                                }
+                            }
+                        }
+                    }
+
+                    // Initialize conversation in E2E crypto manager
+                    e2eCrypto.initializeConversation(chat.id.toString(), masterSeed);
+
+                    // Decrypt last message if it exists
+                    let lastMessageDecrypted = null;
+                    if (chat.last_message && chat.last_message.message) {
+                        try {
+                            const encryptedMessage = JSON.parse(chat.last_message.message);
+                            lastMessageDecrypted = e2eCrypto.decryptInboundMessage(chat.id.toString(), encryptedMessage);
+                        } catch (error) {
+                            console.error('Error decrypting last message for chat', chat.id, error);
+                            lastMessageDecrypted = '[Failed to decrypt]';
+                        }
+                    }
+
+                    // Store conversation data
+                    cryptoState.conversations.set(chat.id, {
+                        masterSeed: masterSeed,
+                        lastMessage: lastMessageDecrypted,
+                        nonce: nonce,
+                        otherParticipant: otherParticipant.username,
+                        nextCounter: highestCounter + 1
+                    });
+
+                    console.log(`Initialized crypto for chat ${chat.id}`);
+                } catch (error) {
+                    console.error(`Failed to initialize crypto for chat ${chat.id}:`, error);
+                }
+            }
+
+            cryptoState.initialized = true;
+            console.log('E2E encryption initialized successfully');
+            return true;
+
+        } catch (error) {
+            console.error('E2E setup error:', error);
+            showMessage("Error setting up E2E encryption: " + error.message, true);
+            return false;
+        }
+    }
+
+    async function initializeConversationCrypto(chatId) {
+        // Check if already initialized
+        if (cryptoState.conversations.has(chatId)) {
+            return true;
+        }
+
+        if (!cryptoState.initialized || !cryptoState.keyPair) {
+            console.error('Crypto not initialized');
+            return false;
+        }
+
+        try {
+            // Get chat participants to determine other user
+            const chatResponse = await fetch(`/api/chat/${chatId}`);
+            if (chatResponse.status !== 200) return false;
+            
+            const chatData = await chatResponse.json();
+            if (chatData.status !== 'OK') return false;
+
+            const chat = chatData.chat;
+            
+            // For direct chats, find the other participant
+            const otherParticipant = chat.participants.find(p => p.username !== currentUser);
+            if (!otherParticipant) return false;
+
+            // Get other user's public key
+            const pkResponse = await fetch(`/api/e2e/public_key/${otherParticipant.username}`);
+            if (pkResponse.status !== 200) return false;
+            
+            const pkData = await pkResponse.json();
+            if (pkData.status !== 'OK') return false;
+
+            // Get chat nonce
+            const nonceResponse = await fetch(`/api/e2e/chat_nonce/${chatId}`);
+            if (nonceResponse.status !== 200) return false;
+            
+            const nonceData = await nonceResponse.json();
+            if (nonceData.status !== 'OK') return false;
+
+            // Import other user's public key
+            const otherPublicKey = await e2eCrypto.importPublicKeyFromBundle(pkData.public_key_bundle);
+
+            // Compute shared secret
+            const sharedSecret = await e2eCrypto.computeSharedSecret(cryptoState.keyPair, otherPublicKey);
+
+            // Derive master seed
+            const nonce = e2eCrypto.base64ToArrayBuffer(nonceData.salt_nonce);
+            const masterSeed = await e2eCrypto.deriveMasterSeed(sharedSecret, chatId.toString(), nonce);
+
+            let highestCounter = 0;
+            if (chatData.chat.messages && chatData.chat.messages.length > 0) {
+                for (const msg of chatData.chat.messages) {
+                    if (msg.message) {
+                        try {
+                            const encryptedMsg = JSON.parse(msg.message);
+                            if (encryptedMsg.counter !== undefined && encryptedMsg.counter > highestCounter) {
+                                highestCounter = encryptedMsg.counter;
+                            }
+                        } catch (e) {
+                            console.error('Error parsing message:', e);
+                        }
+                    }
+                }
+            }
+
+            // Initialize conversation in E2E crypto manager
+            e2eCrypto.initializeConversation(chatId.toString(), masterSeed);
+
+            // Store conversation data
+            cryptoState.conversations.set(chatId, {
+            masterSeed: masterSeed,
+            nonce: nonce,
+            otherParticipant: otherParticipant.username,
+            nextCounter: highestCounter + 1
+        });
+
+        console.log(`Conversation ${chatId} crypto initialized with next counter: ${highestCounter + 1}`);
+        return true;
+        } catch (error) {
+            console.error('Conversation crypto initialization error:', error);
+            return false;
         }
     }
 
@@ -31,10 +337,19 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             const data = await response.json();
             if (data.status === 'OK') {
+                currentUser = username;
                 await syncTimezoneWithBackend();
-                window.location.href = '/chat';
+                
+                // Initialize E2E encryption
+                const cryptoInit = await initCrypto(username);
+                if (cryptoInit) {
+                    window.location.href = '/chat';
+                } else {
+                    showMessage("Failed to initialize E2E encryption", true);
+                }
+            } else {
+                alert(data.message);
             }
-            else alert(data.message);
         });
     }
 
@@ -46,23 +361,47 @@ document.addEventListener('DOMContentLoaded', () => {
             const username = document.getElementById('username').value;
             const password = document.getElementById('password').value;
             const confirmPassword = document.getElementById('confirm-password').value;
+            const e2ePassphrase = document.getElementById('e2e-passphrase').value;
             
             if (password !== confirmPassword) {
                 alert('Passwords do not match');
                 return;
             }
             
-            const response = await fetch('/register', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ username, password })
-            });
-            const data = await response.json();
-            if (data.status === 'OK') {
-                alert('Registration successful! Please login.');
-                window.location.href = '/login';
-            } else {
-                alert(data.message);
+            if (e2ePassphrase.length < 8) {
+                alert('E2E passphrase must be at least 8 characters long');
+                return;
+            }
+            
+            try {
+                // Generate E2E encryption keys
+                const salt = e2eCrypto.generateSalt();
+                const keyPair = await e2eCrypto.deriveKeyPairFromPassphrase(e2ePassphrase, salt);
+                const publicKeyBundle = await e2eCrypto.createPublicKeyBundle(keyPair);
+                
+                // Store the passphrase for this session
+                e2eCrypto.storeE2EPassphrase(e2ePassphrase);
+                
+                const response = await fetch('/register', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ 
+                        username, 
+                        password, 
+                        public_key_bundle: publicKeyBundle,
+                        passphrase_salt: e2eCrypto.arrayBufferToBase64(salt),
+                    })
+                });
+                const data = await response.json();
+                if (data.status === 'OK') {
+                    alert('Registration successful! Please save your E2E passphrase safely and login.');
+                    window.location.href = '/login';
+                } else {
+                    alert(data.message);
+                }
+            } catch (error) {
+                console.error('E2E setup error:', error);
+                alert('Error setting up end-to-end encryption: ' + error.message);
             }
         });
     }
@@ -70,546 +409,638 @@ document.addEventListener('DOMContentLoaded', () => {
     // Chat selection page
     const chatListContainer = document.getElementById('chat-list-container');
     if (chatListContainer) {
-        loadChatList();
-
-        async function loadChatList() {
-            try {
-                const response = await fetch('/api/chats');
-                const data = await response.json();
-                
-                if (data.status === 'OK') {
-                    renderChatList(data.chats);
+        // Get username from page data
+        const usernameElement = document.querySelector('[data-username]');
+        if (usernameElement) {
+            currentUser = usernameElement.dataset.username;
+            initCrypto(currentUser).then(success => {
+                if (success) {
+                    loadChatList();
                 } else {
-                    console.error('Error loading chats:', data.message);
+                    showMessage('Failed to initialize encryption', true);
                 }
-            } catch (error) {
-                console.error('Error loading chats:', error);
-            }
+            });
         }
+    }
 
-        function renderChatList(chats) {
-            if (chats.length === 0) {
-                chatListContainer.innerHTML = `
-                    <div class="flex flex-col items-center justify-center py-12">
-                        <svg class="w-12 h-12 text-gray-400 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"></path>
-                        </svg>
-                        <p class="text-gray-500 mb-2">No conversations yet</p>
-                        <a href="/new_chat" class="text-blue-500 hover:text-blue-600 font-medium">Start a new chat</a>
-                    </div>`;
-                return;
-            }
-
-            const chatListHTML = chats.map(chat => {
-                const chatName = getChatDisplayName(chat);
-                const chatType = chat.type === 'group' ? 'Group' : 'Direct';
-                const lastMessageTime = chat.last_message ? formatTimeSince(chat.last_message.timestamp) : '';
-                const lastMessagePreview = chat.last_message ? 
-                    `${chat.last_message.sender}: ${truncateMessage(chat.last_message.message)}` : 
-                    'No messages yet';
-                
-                return `
-                    <li>
-                        <a href="/chat/${chat.id}" class="flex items-center px-4 py-3 hover:bg-gray-50 transition duration-200">
-                            <div class="flex-shrink-0">
-                                <div class="h-10 w-10 rounded-full bg-gray-300 flex items-center justify-center text-lg font-medium text-gray-600">
-                                    ${chatName.charAt(0).toUpperCase()}
-                                </div>
-                            </div>
-                            <div class="ml-3 flex-grow">
-                                <div class="flex items-center justify-between">
-                                    <p class="text-sm font-medium text-gray-900">${chatName}</p>
-                                    <span class="text-xs text-gray-500">${lastMessageTime}</span>
-                                </div>
-                                <div class="flex items-center">
-                                    <p class="text-xs text-gray-400 truncate">${lastMessagePreview}</p>
-                                    <span class="text-xs text-gray-400 ml-auto">${chatType}</span>
-                                </div>
-                            </div>
-                        </a>
-                    </li>`;
-            }).join('');
-
-            chatListContainer.innerHTML = `<ul class="divide-y divide-gray-200">${chatListHTML}</ul>`;
-        }
-
-        function getChatDisplayName(chat) {
-            const currentUsername = window.currentUsername || document.body.dataset.username;
+    async function loadChatList() {
+        try {
+            const response = await fetch('/api/chats');
+            const data = await response.json();
             
-            if (chat.type === 'direct') {
-                // For direct chats, show the other person's name
-                const otherParticipant = chat.participants.find(p => p.username !== currentUsername);
-                return otherParticipant ? otherParticipant.username : 'Unknown';
+            if (data.status === 'OK') {
+                displayChatList(data.chats);
             } else {
-                // For group chats, show custom name or list of other participants
-                if (chat.name) {
-                    return chat.name;
-                } else {
-                    const otherParticipants = chat.participants
-                        .filter(p => p.username !== currentUsername)
-                        .map(p => p.username)
-                        .sort();
-                    return otherParticipants.slice(0, 3).join(', ') + 
-                           (otherParticipants.length > 3 ? ` +${otherParticipants.length - 3}` : '');
-                }
+                showMessage('Error loading chats: ' + data.message, true);
             }
+        } catch (error) {
+            console.error('Error loading chats:', error);
+            showMessage('Error loading chats', true);
+        }
+    }
+
+    function displayChatList(chats) {
+        const container = document.getElementById('chat-list-container');
+        if (!container) return;
+
+        if (chats.length === 0) {
+            container.innerHTML = `
+                <div class="text-center py-8">
+                    <p class="text-gray-400">No chats yet. Create a new chat to get started!</p>
+                </div>
+            `;
+            return;
         }
 
-        function formatTimeSince(timestamp) {
-            const now = Date.now() / 1000;
-            const diff = now - timestamp;
+        const chatHTML = chats.map((chat, index) => {
+            const chatName = chat.type === 'group' ? chat.name : 
+                            chat.participants.find(p => p.username !== currentUser)?.username || 'Unknown';
             
-            if (diff < 60) return 'just now';
-            if (diff < 3600) return `${Math.floor(diff / 60)}m`;
-            if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
-            return `${Math.floor(diff / 86400)}d`;
-        }
+            // Get decrypted last message from crypto state
+            let lastMessageText = 'No messages yet';
+            const conversationData = cryptoState.conversations.get(chat.id);
+            if (conversationData && conversationData.lastMessage) {
+                lastMessageText = conversationData.lastMessage;
+            }
 
-        function truncateMessage(message, maxLength = 30) {
-            if (message.length <= maxLength) return message;
-            return message.substring(0, maxLength) + '...';
-        }
+            // Truncate last message after 50 characters
+            const truncatedMessage = lastMessageText.length > 50 ? 
+                                    lastMessageText.substring(0, 47) + '...' : 
+                                    lastMessageText;
+
+            // Format time since last message
+            let timeAgo = '';
+            if (chat.last_message) {
+                const messageDate = new Date(chat.last_message.timestamp * 1000);
+                const now = new Date();
+                const diffMs = now - messageDate;
+                const diffSec = Math.floor(diffMs / 1000);
+                const diffMin = Math.floor(diffSec / 60);
+                const diffHour = Math.floor(diffMin / 60);
+                const diffDay = Math.floor(diffHour / 24);
+                const diffMonth = Math.floor(diffDay / 30);
+                const diffYear = Math.floor(diffDay / 365);
+                
+                if (diffSec < 60) timeAgo = 'just now';
+                else if (diffMin < 60) timeAgo = `${diffMin}m ago`;
+                else if (diffHour < 24) timeAgo = `${diffHour}h ago`;
+                else if (diffDay < 30) timeAgo = `${diffDay}d ago`;
+                else if (diffMonth < 12) timeAgo = `${diffMonth}mo ago`;
+                else timeAgo = `${diffYear}y ago`;
+            }
+
+            return `
+                <a href="/chat/${chat.id}" class="block bg-white hover:bg-gray-100 rounded-lg p-4 transition-colors border border-gray-200">
+                    <div class="flex justify-between items-start">
+                        <div class="flex-1 min-w-0">
+                            <h3 class="font-semibold text-gray-800 truncate">${chatName}</h3>
+                            <p class="text-gray-500 text-sm mt-1 truncate">${truncatedMessage}</p>
+                        </div>
+                        <span class="text-gray-400 text-xs ml-2 flex-shrink-0">${timeAgo}</span>
+                    </div>
+                </a>
+            `;
+        }).join('');
+
+        // Create container with dividers
+        container.innerHTML = `
+            <div class="divide-y divide-gray-200">
+                ${chatHTML}
+            </div>
+        `;
     }
 
     // Individual chat page
-    const sendForm = document.getElementById('send-form');
-    if (sendForm) {
-        const chatId = window.chatData?.chatId || parseInt(window.location.pathname.split('/').pop());
-        const username = window.chatData?.username || document.body.dataset.username;
-        const userId = window.chatData?.userId || document.body.dataset.userId;
-        const historyContainer = document.getElementById('chat-container');
-        const messageInput = document.getElementById('message');
-        const socket = io();
-
-        let renderedDateHeaders = new Set();
-        let participants = [];
-
-        // Initialize chat
-        initializeChat();
-
-        // Auto-focus the message input
-        messageInput.focus();
-
-        // Join the chat room
-        socket.on('connect', () => {
-            socket.emit('join_chat', { chat_id: chatId });
-        });
-
-        // Listen for new messages
-        socket.on('new_message', (data) => {
-            if (data.chat_id === chatId) {
-                renderNewMessage(data);
-            }
-        });
-
-        // Listen for user additions
-        socket.on('user_added', (data) => {
-            if (data.chat_id === chatId) {
-                const notification = `${data.added_by} added ${data.username} to the chat`;
-                renderSystemMessage(notification);
-                // Reload participants
-                loadChatParticipants();
-            }
-        });
-
-        // Listen for chat renames
-        socket.on('chat_renamed', (data) => {
-            if (data.chat_id === chatId) {
-                document.getElementById('chat-name').textContent = data.new_name;
-                const notification = `${data.renamed_by} renamed the chat to "${data.new_name}"`;
-                renderSystemMessage(notification);
-            }
-        });
-
-        // Send message
-        sendForm.addEventListener('submit', async (e) => {
-            e.preventDefault();
-            const message = messageInput.value.trim();
-            if (!message) return;
-
-            try {
-                const response = await fetch('/api/send_message', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ chat_id: chatId, message })
-                });
-
-                if (response.ok) {
-                    messageInput.value = '';
-                    messageInput.focus();
-                } else {
-                    const data = await response.json();
-                    alert('Error sending message: ' + data.message);
-                }
-            } catch (error) {
-                console.error('Error sending message:', error);
-                alert('Error sending message');
-            }
-        });
-
-        // Add user button
-        const addUserBtn = document.getElementById('add-user-btn');
-        if (addUserBtn) {
-            addUserBtn.addEventListener('click', () => {
-                showAddUserDialog();
-            });
-        }
-
-        // Edit name button
-        const editNameBtn = document.getElementById('edit-name-btn');
-        if (editNameBtn) {
-            editNameBtn.addEventListener('click', () => {
-                showEditNameDialog();
-            });
-        }
-
-        async function initializeChat() {
-            const loadingElement = document.getElementById('loading');
-            if (loadingElement) loadingElement.remove();
-
-            // Load existing messages
-            if (window.chatData?.messages) {
-                participants = window.chatData.participants || [];
-                renderMessages(window.chatData.messages);
-            } else {
-                // Fetch chat data if not provided
-                try {
-                    const response = await fetch(`/api/chat/${chatId}`);
-                    const data = await response.json();
-                    if (data.status === 'OK') {
-                        participants = data.chat.participants;
-                        renderMessages(data.chat.messages);
-                    }
-                } catch (error) {
-                    console.error('Error loading chat:', error);
-                }
-            }
-        }
-
-        function renderMessages(messages) {
-            renderedDateHeaders.clear();
-            historyContainer.innerHTML = '';
-            
-            messages.forEach(msg => {
-                renderMessage(msg);
-            });
-            
-            historyContainer.scrollTop = historyContainer.scrollHeight;
-        }
-
-        function renderMessage(msg) {
-            const formatted = formatTimestamp(msg.timestamp);
-            addDateHeaderIfNeeded(formatted.date);
-
-            const isFromCurrentUser = msg.sender === username || msg.sender_id === parseInt(userId);
-            const alignment = isFromCurrentUser ? 'text-right' : 'text-left';
-            const bgColor = isFromCurrentUser ? 'bg-blue-500 text-white' : 'bg-gray-300 text-gray-800';
-            
-            const messageHTML = `
-                <div class="${alignment} mb-2">
-                    <span class="${bgColor} rounded px-3 py-1 inline-block">
-                        ${escapeHtml(msg.message)}
-                    </span>
-                    <span class="text-xs text-gray-500">${formatted.time}</span>
-                </div>`;
-            
-            historyContainer.insertAdjacentHTML('beforeend', messageHTML);
-        }
-
-        function renderNewMessage(data) {
-            const msg = {
-                sender: data.sender,
-                sender_id: data.sender_id,
-                message: data.message,
-                timestamp: data.timestamp
-            };
-            renderMessage(msg);
-            historyContainer.scrollTop = historyContainer.scrollHeight;
-        }
-
-        function renderSystemMessage(message) {
-            const messageHTML = `
-                <div class="text-center my-2">
-                    <span class="bg-gray-200 text-gray-600 px-2 py-1 rounded text-xs">
-                        ${escapeHtml(message)}
-                    </span>
-                </div>`;
-            historyContainer.insertAdjacentHTML('beforeend', messageHTML);
-            historyContainer.scrollTop = historyContainer.scrollHeight;
-        }
-
-        function formatTimestamp(timestamp) {
-            const date = new Date(timestamp * 1000);
-            return {
-                date: date.toLocaleDateString('en-CA'),
-                time: date.toLocaleTimeString('en-US', { 
-                    hour: '2-digit', 
-                    minute: '2-digit', 
-                    hour12: false 
-                })
-            };
-        }
-
-        function addDateHeaderIfNeeded(dateString) {
-            const dateHeader = getDateHeader(dateString);
-            if (!renderedDateHeaders.has(dateHeader)) {
-                const headerHtml = `
-                    <div class="text-center my-4">
-                        <span class="bg-gray-200 text-gray-600 px-3 py-1 rounded-full text-sm font-medium">
-                            ${dateHeader}
-                        </span>
-                    </div>`;
-                historyContainer.insertAdjacentHTML('beforeend', headerHtml);
-                renderedDateHeaders.add(dateHeader);
-            }
-        }
-
-        function getDateHeader(dateString) {
-            const messageDate = new Date(dateString + 'T00:00:00');
-            const today = new Date();
-            today.setHours(0, 0, 0, 0);
-            
-            const yesterday = new Date(today);
-            yesterday.setDate(yesterday.getDate() - 1);
-            
-            const oneWeekAgo = new Date(today);
-            oneWeekAgo.setDate(oneWeekAgo.getDate() - 7);
-
-            if (messageDate.getTime() === today.getTime()) {
-                return "Today";
-            } else if (messageDate.getTime() === yesterday.getTime()) {
-                return "Yesterday";
-            } else if (messageDate >= oneWeekAgo) {
-                return messageDate.toLocaleDateString('en-US', { weekday: 'long' });
-            } else {
-                return messageDate.toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
-            }
-        }
-
-        async function showAddUserDialog() {
-            const username = prompt('Enter username to add to this chat:');
-            if (!username || username === window.chatData.username) return;
-
-            try {
-                const response = await fetch('/api/add_user_to_chat', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ chat_id: chatId, username })
-                });
-
-                const data = await response.json();
-                if (data.status === 'OK') {
-                    // Success message will come through WebSocket
-                } else {
-                    alert('Error: ' + data.message);
-                }
-            } catch (error) {
-                console.error('Error adding user:', error);
-                alert('Error adding user to chat');
-            }
-        }
-
-        async function loadChatParticipants() {
-            try {
-                const response = await fetch(`/api/chat/${chatId}`);
-                const data = await response.json();
-                if (data.status === 'OK') {
-                    participants = data.chat.participants;
-                    updateChatHeader();
-                }
-            } catch (error) {
-                console.error('Error loading participants:', error);
-            }
-        }
-
-        function updateChatHeader() {
-            // Update the header with new participant list if needed
-            const names = participants
-                          .map(p => p.username)
-                          .filter(u => u !== username)
-                          .join(', ');
-
-            // subtitle
-            const subtitleEl = document.getElementById('chat-header-participants');
-            if (subtitleEl) subtitleEl.textContent = names;
-
-            // title (only when the DB name is blank)
-            const titleEl = document.getElementById('chat-name');
-            if (titleEl && titleEl.dataset.custom === '0') {
-                titleEl.textContent = names;
-            }
-        }
-
-        async function showEditNameDialog() {
-            const currentName = document.getElementById('chat-name').textContent.trim();
-            const newName = prompt('Enter new chat name:', currentName);
-            if (newName === null) return;
-
-            try {
-                const response = await fetch('/api/update_chat_name', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ chat_id: chatId, name: newName.trim() })
-                });
-
-                const data = await response.json();
-                if (data.status !== 'OK') {
-                    alert('Error: ' + data.message);
-                }
-                if (!newName) {
-                    const currentUsername = window.chatData.username
-                    const allParticipants = participants
-                    .filter(p => p.username !== currentUsername)
-                    .map(p => p.username)
-                    .sort()
-                    .join(', ')
-                    .trim();
-                    document.getElementById('chat-name').textContent = allParticipants;
-                }
-                // Set custom flag for `addUserToChat` updates
-                document.getElementById('chat-name').dataset.custom = newName === '' ? '0' : '1';
-            } catch (error) {
-                console.error('Error renaming chat:', error);
-                alert('Error renaming chat');
-            }
-        }
-
-        function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
+    const chatContainer = document.getElementById('chat-container');
+    if (chatContainer) {
+        const chatId = window.location.pathname.split('/').pop();
+        if (chatId && !isNaN(chatId)) {
+            currentChat = parseInt(chatId);
+            initializeChatPage(currentChat);
         }
     }
 
-    // New chat page with email-like recipient input
-    const newChatForm = document.getElementById('new-chat-form');
-    if (newChatForm) {
-        const recipientInput = document.getElementById('recipient-input');
-        const recipientContainer = document.getElementById('recipient-container');
-        const selectedRecipients = new Set();
-        let allUsers = [];
-
-        // Load all users for autocomplete
-        loadAllUsers();
-
-        async function loadAllUsers() {
-            try {
-                const response = await fetch('/api/users');
-                const data = await response.json();
-                if (data.status === 'OK') {
-                    allUsers = data.users;
-                    setupAutocomplete();
-                }
-            } catch (error) {
-                console.error('Error loading users:', error);
+    async function initializeChatPage(chatId) {
+        const username = window.chatData.username;
+        
+        if (!username) {
+            showMessage("User session not found. Please login again.", true);
+            window.location.href = '/login';
+            return;
+        }
+        
+        currentUser = username;
+        console.log('Initializing chat page for user:', username);
+        
+        // Initialize crypto if not already done
+        if (!cryptoState.initialized) {
+            const cryptoInit = await initCrypto(username);
+            if (!cryptoInit) {
+                showMessage("E2E encryption setup required", true);
+                return;
             }
         }
 
-        function setupAutocomplete() {
-            const datalist = document.createElement('datalist');
-            datalist.id = 'users-datalist';
-            allUsers.forEach(user => {
-                const option = document.createElement('option');
-                option.value = user;
-                datalist.appendChild(option);
-            });
-            document.body.appendChild(datalist);
-            recipientInput.setAttribute('list', 'users-datalist');
+        // Initialize conversation crypto if needed
+        if (!cryptoState.conversations.has(chatId)) {
+            const cryptoSetup = await initializeConversationCrypto(chatId);
+            if (!cryptoSetup) {
+                showMessage("Failed to initialize chat encryption", true);
+                return;
+            }
         }
 
-        // Handle space key to add recipient
+        // Load chat data
+        await loadChatData(chatId);
+        
+        // Setup WebSocket
+        setupWebSocket(chatId);
+        
+        // Setup message form
+        setupMessageForm(chatId);
+    }
+
+    async function loadChatData(chatId) {
+        try {
+            // Hide loading spinner and show messages
+            const loadingElement = document.getElementById('loading');
+            if (loadingElement) {
+                loadingElement.style.display = 'none';
+            }
+            
+            // Use data from window.chatData if available
+            let chat;
+            if (window.chatData && window.chatData.chatId == chatId) {
+                chat = {
+                    messages: window.chatData.messages,
+                    participants: window.chatData.participants,
+                    type: window.chatData.participants.length > 2 ? 'group' : 'direct'
+                };
+            } else {
+                const response = await fetch(`/api/chat/${chatId}`);
+                const data = await response.json();
+                
+                if (data.status === 'OK') {
+                    chat = data.chat;
+                } else {
+                    throw new Error(data.message || 'Failed to load chat');
+                }
+            }
+            
+            // After loading messages, ensure our counter is synced
+            if (chat.messages && chat.messages.length > 0) {
+                let highestCounter = 0;
+                for (const msg of chat.messages) {
+                    if (msg.message) {
+                        try {
+                            const encryptedMsg = JSON.parse(msg.message);
+                            if (encryptedMsg.counter !== undefined && encryptedMsg.counter > highestCounter) {
+                                highestCounter = encryptedMsg.counter;
+                            }
+                        } catch (e) {
+                            console.error('Error parsing message:', e);
+                        }
+                    }
+                }
+                
+                // Update the counter to the next value
+                e2eCrypto.setCounter(chatId.toString(), highestCounter + 1);
+                
+                // Update our local state
+                const convState = cryptoState.conversations.get(chatId);
+                if (convState) {
+                    convState.nextCounter = highestCounter + 1;
+                }
+                
+                console.log(`Synced counter for chat ${chatId} to ${highestCounter + 1}`);
+            }
+
+            // Display messages
+            await displayMessages(chat.messages, chatId);
+        } catch (error) {
+            console.error('Error loading chat:', error);
+            showMessage('Error loading chat data', true);
+        }
+    }
+
+    function displayMessages(messages, chatId) {
+        const container = document.getElementById('chat-container');
+        if (!container) return;
+
+        // Clear loading content
+        container.innerHTML = '';
+
+        if (!messages || messages.length === 0) {
+            container.innerHTML = '<div id="empty-chat-message" class="flex justify-center items-center h-full text-gray-500">No messages yet. Start the conversation!</div>';
+            return;
+        }
+
+        // Get chat type and participants
+        const isGroupChat = window.chatData.participants.length > 2;
+        
+        // Group messages by date
+        const messagesByDate = groupMessagesByDate(messages, chatId);
+        
+        for (const [dateHeader, dateMessages] of Object.entries(messagesByDate)) {
+            // Add date header
+            const dateDiv = document.createElement('div');
+            dateDiv.className = 'flex items-center justify-center my-4';
+            dateDiv.innerHTML = `<div class="bg-gray-300 text-gray-700 px-3 py-1 rounded-full text-xs font-medium date-header">${dateHeader}</div>`;
+            container.appendChild(dateDiv);
+            
+            // Add messages for this date
+            for (const message of dateMessages) {
+                let messageText = '';
+                
+                if (message.message) {
+                    const encryptedMessage = JSON.parse(message.message);
+                    try {
+                        messageText = e2eCrypto.decryptInboundMessage(chatId.toString(), encryptedMessage);
+                    } catch (error) {
+                        console.error('Decryption error:', error);
+                        messageText = '[Failed to decrypt]';
+                    }
+                }
+                else {
+                    messageText = '[Invalid message format]';
+                }
+
+                const messageDiv = document.createElement('div');
+                const isOwn = message.sender === currentUser;
+                messageDiv.className = `mb-4 message-item ${isOwn ? 'text-right' : 'text-left'}`;
+                messageDiv.dataset.timestamp = message.timestamp;
+                
+                const time = new Date(message.timestamp * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                
+                messageDiv.innerHTML = `
+                    <div class="inline-block max-w-xs lg:max-w-md px-4 py-2 rounded-lg ${isOwn ? 'bg-blue-500 text-white' : 'bg-gray-300 text-gray-800 shadow'}" style="word-wrap: break-word; word-break: break-word; max-width: 80%; text-align: left;">
+                        <p style="margin: 0;">${messageText}</p>
+                        <span class="text-xs opacity-75 block text-right mt-1">${time}</span>
+                    </div>
+                    ${!isOwn && isGroupChat ? `<div class="text-xs text-gray-400 mt-1">${message.sender}</div>` : ''}
+                `;
+                
+                container.appendChild(messageDiv);
+            }
+        }
+
+        // Scroll to bottom
+        container.scrollTop = container.scrollHeight;
+    }
+
+    // Helper function to group messages by date
+    function groupMessagesByDate(messages, chatId) {
+        const result = {};
+        const today = new Date();
+        const yesterday = new Date(today);
+        yesterday.setDate(yesterday.getDate() - 1);
+        
+        // Format dates
+        const todayStr = today.toDateString();
+        const yesterdayStr = yesterday.toDateString();
+        
+        for (const message of messages) {
+            const messageDate = new Date(message.timestamp * 1000);
+            const messageDateStr = messageDate.toDateString();
+            
+            let dateHeader;
+            
+            if (messageDateStr === todayStr) {
+                dateHeader = 'Today';
+            } else if (messageDateStr === yesterdayStr) {
+                dateHeader = 'Yesterday';
+            } else if (today - messageDate < 7 * 24 * 60 * 60 * 1000) {
+                // Less than a week ago - show weekday
+                dateHeader = messageDate.toLocaleDateString(undefined, { weekday: 'long' });
+            } else {
+                // More than a week ago - show date
+                dateHeader = messageDate.toLocaleDateString();
+            }
+            
+            if (!result[dateHeader]) {
+                result[dateHeader] = [];
+            }
+            
+            result[dateHeader].push(message);
+        }
+        
+        return result;
+    }
+
+    function setupWebSocket(chatId) {
+        if (socket) socket.disconnect();
+        
+        socket = io();
+        
+        socket.on('connect', () => {
+            console.log('WebSocket connected');
+            socket.emit('join_chat', { chat_id: chatId });
+        });
+        
+        socket.on('new_message', async (data) => {
+            if (data.chat_id === chatId) {
+                await addMessageToDisplay(data);
+            }
+        });
+        
+        socket.on('disconnect', () => {
+            console.log('WebSocket disconnected');
+        });
+    }
+
+    async function addMessageToDisplay(messageData) {
+        const container = document.getElementById('chat-container');
+        if (!container) return;
+
+        // Remove empty chat message if present
+        const emptyMessage = document.getElementById('empty-chat-message');
+        if (emptyMessage) {
+            emptyMessage.remove();
+        }
+
+        let messageText = '';
+        
+        if (messageData.encrypted_message) {
+            try {
+                messageText = await e2eCrypto.decryptInboundMessage(currentChat.toString(), messageData.encrypted_message);
+            } catch (error) {
+                console.error('Decryption error:', error);
+                messageText = '[Failed to decrypt]';
+            }
+        } else {
+            messageText = messageData.message || '[Invalid message]';
+        }
+
+        // Check if we need to add a new date header
+        const messageDate = new Date(messageData.timestamp * 1000);
+        const today = new Date();
+        const yesterday = new Date(today);
+        yesterday.setDate(yesterday.getDate() - 1);
+        
+        let dateHeader;
+        if (messageDate.toDateString() === today.toDateString()) {
+            dateHeader = 'Today';
+        } else if (messageDate.toDateString() === yesterday.toDateString()) {
+            dateHeader = 'Yesterday';
+        } else if (today - messageDate < 7 * 24 * 60 * 60 * 1000) {
+            dateHeader = messageDate.toLocaleDateString(undefined, { weekday: 'long' });
+        } else {
+            dateHeader = messageDate.toLocaleDateString();
+        }
+        
+        // Check if we need to add the date header
+        // Get all existing messages to check the last one's date
+        const allMessages = container.querySelectorAll('.message-item');
+        let needsDateHeader = true;
+        
+        if (allMessages.length > 0) {
+            const lastMessage = allMessages[allMessages.length - 1];
+            const lastTimestamp = parseInt(lastMessage.dataset.timestamp);
+            const lastMessageDate = new Date(lastTimestamp * 1000);
+            
+            // Only add header if this message is on a different day than the last
+            if (lastMessageDate.toDateString() === messageDate.toDateString()) {
+                needsDateHeader = false;
+            }
+        }
+        
+        if (needsDateHeader) {
+            const dateDiv = document.createElement('div');
+            dateDiv.className = 'flex items-center justify-center my-4';
+            dateDiv.innerHTML = `<div class="bg-gray-300 text-gray-700 px-3 py-1 rounded-full text-xs font-medium date-header">${dateHeader}</div>`;
+            container.appendChild(dateDiv);
+        }
+
+        // Get chat type
+        const isGroupChat = window.chatData.participants.length > 2;
+
+        const messageDiv = document.createElement('div');
+        const isOwn = messageData.sender === currentUser;
+        messageDiv.className = `mb-4 message-item ${isOwn ? 'text-right' : 'text-left'}`;
+        messageDiv.dataset.timestamp = messageData.timestamp;
+        
+        const time = messageDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        
+        messageDiv.innerHTML = `
+            <div class="inline-block max-w-xs lg:max-w-md px-4 py-2 rounded-lg ${isOwn ? 'bg-blue-500 text-white' : 'bg-gray-300 text-gray-800 shadow'}" style="word-wrap: break-word; word-break: break-word; max-width: 80%; text-align: left;">
+                <p style="margin: 0;">${messageText}</p>
+                <span class="text-xs opacity-75 block text-right mt-1">${time}</span>
+            </div>
+            ${!isOwn && isGroupChat ? `<div class="text-xs text-gray-400 mt-1">${messageData.sender}</div>` : ''}
+        `;
+        
+        container.appendChild(messageDiv);
+        container.scrollTop = container.scrollHeight;
+    }
+
+    function setupMessageForm(chatId) {
+        const messageForm = document.getElementById('send-form');
+        const messageInput = document.getElementById('message');
+        const charCounter = document.getElementById('char-counter');
+        
+        if (!messageForm || !messageInput) {
+            console.error('Message form elements not found');
+            return;
+        }
+
+        console.log('Setting up message form for chat', chatId);
+
+        // Auto-resize textarea
+        function autoResize() {
+            messageInput.style.height = 'auto';
+            messageInput.style.height = messageInput.scrollHeight + 'px';
+            
+            // Update character counter
+            const charCount = messageInput.value.length;
+            if (charCount > 400) {
+                charCounter.textContent = `${charCount}/500`;
+                charCounter.classList.add('opacity-100');
+                charCounter.classList.remove('opacity-0');
+                
+                if (charCount >= 500) {
+                    charCounter.classList.add('text-red-500');
+                    charCounter.classList.remove('text-gray-400');
+                } else {
+                    charCounter.classList.add('text-gray-400');
+                    charCounter.classList.remove('text-red-500');
+                }
+            } else {
+                charCounter.classList.add('opacity-0');
+                charCounter.classList.remove('opacity-100');
+            }
+        }
+
+        messageInput.addEventListener('input', autoResize);
+
+        messageForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            
+            const messageText = messageInput.value.trim();
+            if (!messageText) return;
+
+            try {
+                // Get next message counter
+                const counter = e2eCrypto.getCurrentCounter(chatId.toString());
+                
+                console.log('Encrypting message with counter:', counter);
+                
+                // Encrypt message
+                const encryptedMessage = await e2eCrypto.encryptOutboundMessage(chatId.toString(), messageText, counter);
+                
+                // Send to server
+                const response = await fetch('/api/send_message', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        chat_id: chatId,
+                        encrypted_message: encryptedMessage,
+                        message_counter: counter
+                    })
+                });
+                
+                const data = await response.json();
+                if (data.status === 'OK') {
+                    // INCREMENT THE COUNTER AFTER SUCCESSFUL SEND
+                    e2eCrypto.incrementCounter(chatId.toString());
+                    
+                    // Also update our local state
+                    const convState = cryptoState.conversations.get(chatId);
+                    if (convState) {
+                        convState.nextCounter = counter + 1;
+                    }
+                    messageInput.value = '';
+                    autoResize(); // Reset height
+                    console.log('Message sent successfully');
+                } else {
+                    showMessage('Error sending message: ' + data.message, true);
+                }
+            } catch (error) {
+                console.error('Error sending message:', error);
+                showMessage('Error sending message: ' + error.message, true);
+            }
+        });
+
+        // Send on Enter key (without shift)
+        messageInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                messageForm.dispatchEvent(new Event('submit'));
+            }
+        });
+    }
+
+    // New chat functionality
+    const newChatForm = document.getElementById('new-chat-form');
+    if (newChatForm) {
+        setupNewChatForm();
+    }
+
+    function setupNewChatForm() {
+        const form = document.getElementById('new-chat-form');
+        const recipientInput = document.getElementById('recipient-input');
+        const recipientContainer = document.getElementById('recipient-container');
+        
+        if (!form || !recipientInput || !recipientContainer) return;
+        
+        // Show the container
+        recipientContainer.classList.remove('hidden');
+        
+        // Array to store selected recipients
+        const selectedRecipients = [];
+        
+        // Function to add recipient chip
+        function addRecipientChip(username) {
+            if (selectedRecipients.includes(username)) return;
+            
+            const chip = document.createElement('div');
+            chip.className = 'bg-blue-500 text-white px-2 py-1 rounded-md flex items-center mr-2 mb-1';
+            chip.innerHTML = `
+                <span>${username}</span>
+                <button type="button" class="ml-1 focus:outline-none" data-username="${username}">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+                    </svg>
+                </button>
+            `;
+            
+            // Add remove functionality
+            const removeBtn = chip.querySelector('button');
+            removeBtn.addEventListener('click', () => {
+                chip.remove();
+                const index = selectedRecipients.indexOf(username);
+                if (index > -1) selectedRecipients.splice(index, 1);
+            });
+            
+            recipientContainer.appendChild(chip);
+            selectedRecipients.push(username);
+        }
+        
+        // Handle input
         recipientInput.addEventListener('keydown', (e) => {
             if (e.key === ' ' || e.key === 'Enter') {
                 e.preventDefault();
                 const username = recipientInput.value.trim();
-                if (username && !selectedRecipients.has(username)) {
-                    if (allUsers.includes(username)) {
-                        addRecipientChip(username);
-                        recipientInput.value = '';
-                    } else {
-                        alert(`User "${username}" not found`);
-                    }
-                }
-            }
-        });
-
-        // Handle form submission
-        newChatForm.addEventListener('submit', async (e) => {
-            e.preventDefault();
-            
-            // Check for any text in input field
-            const pendingUsername = recipientInput.value.trim();
-            if (pendingUsername && !selectedRecipients.has(pendingUsername)) {
-                if (allUsers.includes(pendingUsername)) {
-                    addRecipientChip(pendingUsername);
+                if (username) {
+                    addRecipientChip(username);
                     recipientInput.value = '';
                 }
             }
-
-            if (selectedRecipients.size === 0) {
-                alert('Please add at least one recipient');
+        });
+        
+        // Handle form submission
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            
+            // Add any text in input as final recipient
+            const finalUsername = recipientInput.value.trim();
+            if (finalUsername) {
+                addRecipientChip(finalUsername);
+                recipientInput.value = '';
+            }
+            
+            if (selectedRecipients.length === 0) {
+                showMessage('Please add at least one recipient', true);
                 return;
             }
-
+            
             try {
+                // Check if this is a direct chat (only one recipient)
+                if (selectedRecipients.length === 1) {
+                    // Check if a direct chat already exists with this user
+                    const existingChatsResponse = await fetch('/api/chats');
+                    const existingChatsData = await existingChatsResponse.json();
+                    
+                    if (existingChatsData.status === 'OK') {
+                        const existingDirectChat = existingChatsData.chats.find(chat => 
+                            chat.type === 'direct' && 
+                            chat.participants.some(p => p.username === selectedRecipients[0])
+                        );
+                        
+                        if (existingDirectChat) {
+                            showMessage('A direct chat with this user already exists', true);
+                            return;
+                        }
+                    }
+                }
+                
                 const response = await fetch('/api/create_chat', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ 
-                        participants: Array.from(selectedRecipients)
+                    body: JSON.stringify({
+                        participants: selectedRecipients
                     })
                 });
-
+                
                 const data = await response.json();
                 if (data.status === 'OK') {
-                    // Redirect to the new chat
                     window.location.href = `/chat/${data.chat_id}`;
                 } else {
-                    alert('Error creating chat: ' + data.message);
+                    showMessage('Error creating chat: ' + data.message, true);
                 }
             } catch (error) {
                 console.error('Error creating chat:', error);
-                alert('Error creating chat');
+                showMessage('Error creating chat', true);
             }
         });
-
-        function addRecipientChip(username) {
-            selectedRecipients.add(username);
-
-            const chip = document.createElement('span');
-            chip.className = 'inline-flex items-center px-3 py-1 rounded-full text-sm bg-gray-200 text-gray-800 mr-2 mb-2';
-            chip.innerHTML = `
-                ${escapeHtml(username)}
-                <button type="button" class="ml-2 text-gray-500 hover:text-gray-700" data-username="${username}">
-                    <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-                        <path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd"></path>
-                    </svg>
-                </button>
-            `;
-
-            const removeBtn = chip.querySelector('button');
-            removeBtn.addEventListener('click', () => {
-                selectedRecipients.delete(username);
-                chip.remove();
-                updateRecipientDisplay();
-            });
-
-            recipientContainer.appendChild(chip);
-            updateRecipientDisplay();
-        }
-
-        function updateRecipientDisplay() {
-            if (selectedRecipients.size > 0) {
-                recipientContainer.classList.remove('hidden');
-            } else {
-                recipientContainer.classList.add('hidden');
-            }
-        }
-
-        function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
-        }
     }
 });

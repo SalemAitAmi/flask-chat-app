@@ -36,6 +36,18 @@
                            minlength="6"
                            required>
                 </div>
+                <div class="mb-6">
+                    <label for="e2e-passphrase" class="block text-sm font-medium text-gray-300 mb-1">
+                        E2E Encryption Passphrase 
+                        <span class="text-xs text-gray-400">(for message encryption, separate from login password)</span>
+                    </label>
+                    <input type="password" id="e2e-passphrase" name="e2e-passphrase" 
+                           class="w-full px-3 py-2 border border-gray-600 rounded-md bg-gray-700 text-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                           placeholder="Enter encryption passphrase (required for recovery)"
+                           minlength="8"
+                           required>
+                    <p class="mt-1 text-xs text-gray-400">⚠️ Store this passphrase safely. It cannot be recovered if lost.</p>
+                </div>
                 <div class="mb-4">
                     <button type="submit" class="w-full bg-blue-500 hover:bg-blue-600 text-white font-medium py-2 px-4 rounded-md transition duration-200">
                         Register
@@ -53,7 +65,4 @@
     </div>
 </div>
 
-<script>
-// Registration form handler is included in app.js
-</script>
 {% endblock %}
