@@ -453,8 +453,34 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         const chatHTML = chats.map((chat, index) => {
-            const chatName = chat.type === 'group' ? chat.name : 
-                            chat.participants.find(p => p.username !== currentUser)?.username || 'Unknown';
+            let chatName;
+            
+            if (chat.type === 'group') {
+                // For group chats, use custom name if available, otherwise generate from members
+                if (chat.name) {
+                    chatName = chat.name;
+                } else {
+                    // Get other participants (exclude current user)
+                    const otherParticipants = chat.participants
+                        .filter(p => p.username !== currentUser)
+                        .map(p => p.username)
+                        .sort();
+                    
+                    // Create member list with truncation
+                    if (otherParticipants.length === 0) {
+                        chatName = 'Empty Group';
+                    } else {
+                        const memberList = otherParticipants.join(', ');
+                        // Truncate at 40 characters for chat list
+                        chatName = memberList.length > 40 
+                            ? memberList.substring(0, 37) + '...' 
+                            : memberList;
+                    }
+                }
+            } else {
+                // For direct chats, show the other user's name
+                chatName = chat.participants.find(p => p.username !== currentUser)?.username || 'Unknown';
+            }
             
             // Get decrypted last message from crypto state
             let lastMessageText = 'No messages yet';
@@ -1040,6 +1066,251 @@ document.addEventListener('DOMContentLoaded', () => {
             } catch (error) {
                 console.error('Error creating chat:', error);
                 showMessage('Error creating chat', true);
+            }
+        });
+    }
+
+    // Edit Group Name Modal
+    const editNameBtn = document.getElementById('edit-name-btn');
+    const editNameModal = document.getElementById('edit-name-modal');
+    const groupNameInput = document.getElementById('group-name-input');
+    const saveNameBtn = document.getElementById('save-name-btn');
+    const cancelNameBtn = document.getElementById('cancel-name-btn');
+
+    if (editNameBtn && editNameModal) {
+        editNameBtn.addEventListener('click', () => {
+            const chatNameElement = document.getElementById('chat-name');
+            const currentName = chatNameElement.textContent.trim();
+            const isCustom = chatNameElement.dataset.custom === '1';
+            
+            // Only populate if it's a custom name (not generated from members)
+            groupNameInput.value = isCustom ? currentName : '';
+            editNameModal.classList.remove('hidden');
+            groupNameInput.focus();
+        });
+
+        cancelNameBtn.addEventListener('click', () => {
+            editNameModal.classList.add('hidden');
+        });
+
+        saveNameBtn.addEventListener('click', async () => {
+            const newName = groupNameInput.value.trim();
+            const chatId = document.getElementById('chat-name').dataset.chatId;
+
+            try {
+                const response = await fetch('/api/update_chat_name', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        chat_id: parseInt(chatId),
+                        name: newName
+                    })
+                });
+
+                const data = await response.json();
+                if (data.status === 'OK') {
+                    // Update the chat name in the header
+                    const chatNameElement = document.getElementById('chat-name');
+                    if (newName) {
+                        chatNameElement.textContent = newName;
+                        chatNameElement.dataset.custom = '1';
+                    } else {
+                        // If empty, regenerate from members
+                        const participants = window.chatData.participants
+                            .filter(p => p.username !== window.chatData.username)
+                            .map(p => p.username)
+                            .sort()
+                            .join(', ');
+                        const truncated = participants.length > 50 
+                            ? participants.substring(0, 47) + '...' 
+                            : participants;
+                        chatNameElement.textContent = truncated;
+                        chatNameElement.dataset.custom = '0';
+                    }
+                    editNameModal.classList.add('hidden');
+                    showMessage('Group name updated');
+                } else {
+                    showMessage('Error updating name: ' + data.message, true);
+                }
+            } catch (error) {
+                console.error('Error updating name:', error);
+                showMessage('Error updating name', true);
+            }
+        });
+
+        // Allow Enter key to save
+        groupNameInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                saveNameBtn.click();
+            }
+        });
+    }
+
+    // Manage Users Modal
+    const manageUsersBtn = document.getElementById('manage-users-btn');
+    const manageUsersModal = document.getElementById('manage-users-modal');
+    const closeManageUsersBtn = document.getElementById('close-manage-users-btn');
+    const addMemberBtn = document.getElementById('add-member-btn');
+    const addMemberInput = document.getElementById('add-member-input');
+    const currentMembersList = document.getElementById('current-members-list');
+
+    if (manageUsersBtn && manageUsersModal) {
+        manageUsersBtn.addEventListener('click', () => {
+            loadCurrentMembers();
+            manageUsersModal.classList.remove('hidden');
+        });
+
+        closeManageUsersBtn.addEventListener('click', () => {
+            manageUsersModal.classList.add('hidden');
+        });
+
+        async function loadCurrentMembers() {
+            const participants = window.chatData.participants;
+            const currentUsername = window.chatData.username;
+            
+            currentMembersList.innerHTML = participants.map(p => {
+                const isCurrentUser = p.username === currentUsername;
+                const canRemove = !isCurrentUser && participants.length > 3; // Can't go below 3 members for group
+                
+                return `
+                    <div class="flex items-center justify-between bg-gray-700 px-3 py-2 rounded">
+                        <span class="text-white">
+                            ${p.username}${isCurrentUser ? ' (You)' : ''}
+                        </span>
+                        ${canRemove ? `
+                            <button class="remove-member-btn text-red-400 hover:text-red-300 text-sm" data-username="${p.username}">
+                                Remove
+                            </button>
+                        ` : ''}
+                    </div>
+                `;
+            }).join('');
+
+            // Add event listeners to remove buttons
+            document.querySelectorAll('.remove-member-btn').forEach(btn => {
+                btn.addEventListener('click', async (e) => {
+                    const username = e.target.dataset.username;
+                    if (confirm(`Remove ${username} from this group?`)) {
+                        await removeMember(username);
+                    }
+                });
+            });
+        }
+
+        async function removeMember(username) {
+            try {
+                const response = await fetch('/api/remove_user_from_chat', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        chat_id: window.chatData.chatId,
+                        username: username
+                    })
+                });
+
+                const data = await response.json();
+                if (data.status === 'OK') {
+                    // Remove from local participants array
+                    window.chatData.participants = window.chatData.participants.filter(
+                        p => p.username !== username
+                    );
+                    
+                    // Reload the member list
+                    loadCurrentMembers();
+                    
+                    // Update header participant count
+                    const headerParticipants = document.getElementById('chat-header-participants');
+                    if (headerParticipants) {
+                        headerParticipants.textContent = `${window.chatData.participants.length} members`;
+                    }
+                    
+                    showMessage(`${username} removed from group`);
+                } else {
+                    showMessage('Error removing member: ' + data.message, true);
+                }
+            } catch (error) {
+                console.error('Error removing member:', error);
+                showMessage('Error removing member', true);
+            }
+        }
+
+        addMemberBtn.addEventListener('click', async () => {
+            const username = addMemberInput.value.trim();
+            if (!username) {
+                showMessage('Please enter a username', true);
+                return;
+            }
+
+            // Check if user is already in the group
+            if (window.chatData.participants.some(p => p.username === username)) {
+                showMessage('User is already in this group', true);
+                return;
+            }
+
+            // Check if we're at max capacity
+            if (window.chatData.participants.length >= 16) {
+                showMessage('Group is at maximum capacity (16 members)', true);
+                return;
+            }
+
+            try {
+                const response = await fetch('/api/add_user_to_chat', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        chat_id: window.chatData.chatId,
+                        username: username
+                    })
+                });
+
+                const data = await response.json();
+                if (data.status === 'OK') {
+                    // Add to local participants array
+                    window.chatData.participants.push({ username: username });
+                    
+                    // Reload the member list
+                    loadCurrentMembers();
+                    
+                    // Update header participant count
+                    const headerParticipants = document.getElementById('chat-header-participants');
+                    if (headerParticipants) {
+                        headerParticipants.textContent = `${window.chatData.participants.length} members`;
+                    }
+                    
+                    // Clear input
+                    addMemberInput.value = '';
+                    
+                    showMessage(`${username} added to group`);
+                } else {
+                    showMessage('Error adding member: ' + data.message, true);
+                }
+            } catch (error) {
+                console.error('Error adding member:', error);
+                showMessage('Error adding member', true);
+            }
+        });
+
+        // Allow Enter key to add member
+        addMemberInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                addMemberBtn.click();
+            }
+        });
+    }
+
+    // Close modals when clicking outside
+    if (editNameModal) {
+        editNameModal.addEventListener('click', (e) => {
+            if (e.target === editNameModal) {
+                editNameModal.classList.add('hidden');
+            }
+        });
+    }
+
+    if (manageUsersModal) {
+        manageUsersModal.addEventListener('click', (e) => {
+            if (e.target === manageUsersModal) {
+                manageUsersModal.classList.add('hidden');
             }
         });
     }

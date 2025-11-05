@@ -126,6 +126,169 @@ class E2ECryptoClient {
     }
 
     /**
+     * Generate a random group secret for group chat encryption
+     * 
+     * This secret will be encrypted for each group member, allowing all members
+     * to derive the same master seed without pairwise key exchanges.
+     */
+    generateGroupSecret() {
+        return crypto.getRandomValues(new Uint8Array(32));
+    }
+
+    /**
+     * Encrypt the group secret for a specific member using ECIES-like scheme
+     * 
+     * Uses ephemeral-static ECDH:
+     * 1. Generate ephemeral key pair
+     * 2. Compute shared secret with member's public key
+     * 3. Derive encryption key using HKDF
+     * 4. Encrypt group secret with ChaCha20-Poly1305
+     * 
+     * @param {Uint8Array} groupSecret - The group's shared secret
+     * @param {Object} memberPublicBundle - Public key bundle of the member
+     * @param {Object} ephemeralKeyPair - Optional ephemeral key pair for batching
+     * @returns {Object} Encrypted data with ephemeral public key
+     */
+    encryptGroupSecretForMember(groupSecret, memberPublicBundle, ephemeralKeyPair = null) {
+        // Generate ephemeral key pair if not provided
+        if (!ephemeralKeyPair) {
+            const ephemeralPrivate = crypto.getRandomValues(new Uint8Array(32));
+            ephemeralKeyPair = {
+                privateKey: ephemeralPrivate,
+                publicKey: x25519.getPublicKey(ephemeralPrivate)
+            };
+        }
+
+        // Import member's public key
+        const memberPublicKey = this.importPublicKeyFromBundle(memberPublicBundle);
+
+        // Compute ECDH shared secret
+        const ecdhSharedSecret = x25519.getSharedSecret(ephemeralKeyPair.privateKey, memberPublicKey);
+
+        // Derive wrapping key from shared secret
+        const wrappingKey = this.hkdfExtractAndExpand(
+            ecdhSharedSecret,
+            new TextEncoder().encode('group_secret_encryption'),
+            'member_wrapping_key',
+            32
+        );
+
+        // Encrypt group secret
+        const nonce = crypto.getRandomValues(new Uint8Array(12));
+        const associatedData = ephemeralKeyPair.publicKey; // Bind to ephemeral key
+
+        const cipher = chacha20poly1305(wrappingKey, nonce);
+        const tagLength = 16;
+        const ciphertextWithTag = new Uint8Array(groupSecret.length + tagLength);
+        const ciphertextView = ciphertextWithTag.subarray(0, groupSecret.length);
+        
+        ciphertextView.set(groupSecret);
+        cipher.encrypt(ciphertextView, ciphertextWithTag, associatedData);
+
+        return {
+            ephemeral_public_key: bytesToHex(ephemeralKeyPair.publicKey),
+            encrypted_secret: this.arrayBufferToBase64(ciphertextWithTag),
+            nonce: this.arrayBufferToBase64(nonce)
+        };
+    }
+
+    /**
+     * Decrypt the group secret using member's private key
+     * 
+     * Reverses the encryption process:
+     * 1. Extract ephemeral public key
+     * 2. Compute shared secret using member's private key
+     * 3. Derive decryption key
+     * 4. Decrypt the group secret
+     * 
+     * @param {Object} encryptedData - Data from encryptGroupSecretForMember
+     * @param {Object} memberPrivateKeyPair - Member's private key pair
+     * @returns {Uint8Array} The decrypted group secret
+     */
+    decryptGroupSecret(encryptedData, memberPrivateKeyPair) {
+        // Extract components
+        const ephemeralPublicBytes = hexToBytes(encryptedData.ephemeral_public_key);
+        const ciphertextWithTag = new Uint8Array(this.base64ToArrayBuffer(encryptedData.encrypted_secret));
+        const nonce = new Uint8Array(this.base64ToArrayBuffer(encryptedData.nonce));
+
+        // Compute ECDH shared secret
+        const ecdhSharedSecret = x25519.getSharedSecret(
+            memberPrivateKeyPair.privateKey,
+            ephemeralPublicBytes
+        );
+
+        // Derive decryption key (same as encryption)
+        const wrappingKey = this.hkdfExtractAndExpand(
+            ecdhSharedSecret,
+            new TextEncoder().encode('group_secret_encryption'),
+            'member_wrapping_key',
+            32
+        );
+
+        // Decrypt group secret
+        const cipher = chacha20poly1305(wrappingKey, nonce);
+        const associatedData = ephemeralPublicBytes;
+        const plaintext = new Uint8Array(ciphertextWithTag.length - 16);
+
+        try {
+            cipher.decrypt(ciphertextWithTag, plaintext, associatedData);
+            return plaintext;
+        } catch (e) {
+            throw new Error(`Failed to decrypt group secret: ${e.message}`);
+        }
+    }
+
+    /**
+     * Derive the master seed for a group conversation from the group secret
+     * 
+     * All group members use the same group_secret, so they derive identical master seeds.
+     * 
+     * @param {Uint8Array} groupSecret - Shared secret for the group
+     * @param {string} chatId - Unique identifier for the conversation
+     * @param {Uint8Array} nonce - Random nonce stored with the conversation
+     * @returns {Uint8Array} 32-byte master seed for the conversation
+     */
+    deriveGroupMasterSeed(groupSecret, chatId, nonce) {
+        const chatIdBytes = new TextEncoder().encode(chatId);
+        const combinedInput = new Uint8Array(chatIdBytes.length + nonce.length);
+        combinedInput.set(chatIdBytes);
+        combinedInput.set(nonce, chatIdBytes.length);
+
+        const saltHash = sha256(combinedInput);
+
+        return this.hkdfExtractAndExpand(groupSecret, saltHash, 'GroupChatSeed');
+    }
+
+    /**
+     * Rotate the group secret when membership changes
+     * 
+     * Creates a new group secret deterministically derived from the old one.
+     * 
+     * Security considerations:
+     * - For member addition: Use this derived rotation (all existing members can compute)
+     * - For member removal: Use generateGroupSecret() and re-distribute to ensure
+     *   removed member cannot derive the new secret
+     * 
+     * @param {Uint8Array} oldGroupSecret - The current group secret
+     * @param {string} rotationReason - Reason for rotation (e.g., "member_added")
+     * @param {Uint8Array} rotationNonce - Optional nonce for rotation
+     * @returns {Object} { newGroupSecret, rotationNonce }
+     */
+    rotateGroupSecret(oldGroupSecret, rotationReason, rotationNonce = null) {
+        if (!rotationNonce) {
+            rotationNonce = crypto.getRandomValues(new Uint8Array(32));
+        }
+
+        const info = new TextEncoder().encode(`rotation:${rotationReason}`);
+        const newGroupSecret = this.hkdfExtractAndExpand(oldGroupSecret, rotationNonce, info, 32);
+
+        return {
+            newGroupSecret,
+            rotationNonce
+        };
+    }
+
+    /**
      * Initialize conversation crypto state
      */
     initializeConversation(conversationId, masterSeed, initialCounter = 0) {

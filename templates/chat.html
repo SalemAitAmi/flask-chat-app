@@ -8,6 +8,9 @@
       | list
     %}
     {% set others_list = other_participants | sort | join(', ') %}
+    {% if others_list | length > 50 %}
+        {% set others_list = others_list[:47] + '...' %}
+    {% endif %}
     <!-- Chat Header -->
     <div class="bg-gray-800 shadow-md px-4 py-3 flex-shrink-0">
         <div class="flex items-center justify-between">
@@ -20,7 +23,10 @@
                 <div class="flex items-center flex-grow">
                     <div class="flex-grow">
                         <div class="flex items-center">
-                            <h2 class="text-xl font-bold text-white" id="chat-name" data-custom="{{ '1' if chat_data.name else '0' }}">
+                            <h2 class="text-xl font-bold text-white" id="chat-name" 
+                                data-custom="{{ '1' if chat_data.name else '0' }}"
+                                data-chat-id="{{ chat_data.id }}"
+                                data-is-group="{{ '1' if chat_data.type == 'group' else '0' }}">
                                 {% if chat_data.type == 'group' %}
                                     {{ chat_data.name or others_list }}
                                 {% else %}
@@ -32,7 +38,7 @@
                                 {% endif %}
                             </h2>
                             {% if chat_data.type == 'group' %}
-                            <button id="edit-name-btn" class="ml-2 text-gray-400 hover:text-white">
+                            <button id="edit-name-btn" class="ml-2 text-gray-400 hover:text-white" title="Edit group name">
                                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path>
                                 </svg>
@@ -41,18 +47,17 @@
                         </div>
                         <p class="text-sm text-gray-400" id="chat-header-participants">
                             {% if chat_data.type == 'group' %}
-                                {% set other_participants = chat_data.participants | selectattr('username', 'ne', username) | list %}
-                                {{ other_participants | map(attribute='username') | sort | join(', ') }}
+                                {{ chat_data.participants | length }} members
                             {% endif %}
                         </p>
                     </div>
                 </div>
             </div>
             <div class="flex items-center space-x-2">
-                {% if chat_data.participants | length < 16 %}
-                <button id="add-user-btn" class="text-white hover:text-gray-300">
+                {% if chat_data.type == 'group' %}
+                <button id="manage-users-btn" class="text-white hover:text-gray-300" title="Manage members">
                     <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z"></path>
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"></path>
                     </svg>
                 </button>
                 {% endif %}
@@ -96,6 +101,52 @@
                     </svg>
                 </button>
             </form>
+        </div>
+    </div>
+</div>
+
+<!-- Edit Name Modal -->
+<div id="edit-name-modal" class="hidden fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+    <div class="bg-gray-800 p-6 rounded-lg max-w-md w-full mx-4">
+        <h3 class="text-lg font-bold text-white mb-4">Edit Group Name</h3>
+        <input type="text" id="group-name-input" 
+               class="w-full px-3 py-2 border border-gray-600 rounded-md bg-gray-700 text-white focus:outline-none focus:ring-2 focus:ring-blue-500 mb-4"
+               placeholder="Enter group name (or leave empty for member list)"
+               maxlength="100">
+        <div class="flex space-x-3">
+            <button id="save-name-btn" class="bg-blue-500 hover:bg-blue-600 text-white px-4 py-2 rounded flex-1">Save</button>
+            <button id="cancel-name-btn" class="bg-gray-500 hover:bg-gray-600 text-white px-4 py-2 rounded flex-1">Cancel</button>
+        </div>
+    </div>
+</div>
+
+<!-- Manage Users Modal -->
+<div id="manage-users-modal" class="hidden fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+    <div class="bg-gray-800 p-6 rounded-lg max-w-md w-full mx-4 max-h-[80vh] overflow-y-auto">
+        <h3 class="text-lg font-bold text-white mb-4">Manage Group Members</h3>
+        
+        <!-- Current Members -->
+        <div class="mb-6">
+            <h4 class="text-sm font-semibold text-gray-300 mb-2">Current Members</h4>
+            <div id="current-members-list" class="space-y-2">
+                <!-- Will be populated by JavaScript -->
+            </div>
+        </div>
+        
+        <!-- Add Member -->
+        <div class="mb-4">
+            <h4 class="text-sm font-semibold text-gray-300 mb-2">Add Member</h4>
+            <div class="flex space-x-2">
+                <input type="text" id="add-member-input" 
+                       class="flex-1 px-3 py-2 border border-gray-600 rounded-md bg-gray-700 text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                       placeholder="Enter username">
+                <button id="add-member-btn" class="bg-blue-500 hover:bg-blue-600 text-white px-4 py-2 rounded">Add</button>
+            </div>
+            <div id="add-member-suggestions" class="mt-2 bg-gray-700 rounded-md max-h-40 overflow-y-auto hidden"></div>
+        </div>
+        
+        <div class="flex space-x-3">
+            <button id="close-manage-users-btn" class="bg-gray-500 hover:bg-gray-600 text-white px-4 py-2 rounded flex-1">Close</button>
         </div>
     </div>
 </div>

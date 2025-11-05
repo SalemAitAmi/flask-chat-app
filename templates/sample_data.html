@@ -16,11 +16,22 @@
                 <p class="text-sm text-gray-400 mb-4">
                     The following users will be created with E2E passphrase: <code class="bg-gray-700 px-2 py-1 rounded">password123</code>
                 </p>
-                <ul class="text-sm text-gray-300 space-y-1">
-                    <li>• Alice (password: alice123)</li>
-                    <li>• Bob (password: bob123)</li>
-                    <li>• Charlie (password: charlie123)</li>
-                </ul>
+                <div class="grid grid-cols-2 gap-2">
+                    <ul class="text-sm text-gray-300 space-y-1">
+                        <li>• Alice (password: alice123)</li>
+                        <li>• Bob (password: bob123)</li>
+                        <li>• Charlie (password: charlie123)</li>
+                        <li>• David (password: david123)</li>
+                        <li>• Eve (password: eve123)</li>
+                    </ul>
+                    <ul class="text-sm text-gray-300 space-y-1">
+                        <li>• Frank (password: frank123)</li>
+                        <li>• Grace (password: grace123)</li>
+                        <li>• Henry (password: henry123)</li>
+                        <li>• Iris (password: iris123)</li>
+                        <li>• Jack (password: jack123)</li>
+                    </ul>
+                </div>
             </div>
             
             <div class="mb-4">
@@ -62,7 +73,14 @@ document.addEventListener('DOMContentLoaded', async () => {
             const sampleUsers = [
                 { username: 'Alice', password: 'alice123', e2ePassphrase: 'password123' },
                 { username: 'Bob', password: 'bob123', e2ePassphrase: 'password123' },
-                { username: 'Charlie', password: 'charlie123', e2ePassphrase: 'password123' }
+                { username: 'Charlie', password: 'charlie123', e2ePassphrase: 'password123' },
+                { username: 'David', password: 'david123', e2ePassphrase: 'password123' },
+                { username: 'Eve', password: 'eve123', e2ePassphrase: 'password123' },
+                { username: 'Frank', password: 'frank123', e2ePassphrase: 'password123' },
+                { username: 'Grace', password: 'grace123', e2ePassphrase: 'password123' },
+                { username: 'Henry', password: 'henry123', e2ePassphrase: 'password123' },
+                { username: 'Iris', password: 'iris123', e2ePassphrase: 'password123' },
+                { username: 'Jack', password: 'jack123', e2ePassphrase: 'password123' }
             ];
 
             let successCount = 0;

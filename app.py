@@ -90,7 +90,7 @@ def login():
     return render_template('login.html')
 
 @app.route('/register', methods=['GET', 'POST'])
-@limiter.limit("5 per minute")
+@limiter.limit("10 per minute")
 def register():
     if request.method == 'POST':
         data = request.json
@@ -197,6 +197,66 @@ def get_user_passphrase_salt(username):
             return jsonify({'status': 'ERROR', 'message': 'Passphrase salt not found'}), 404
     except Exception as e:
         logging.error(f"Error getting passphrase salt for {username}: {e}")
+        return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
+
+@app.route('/api/e2e/group_secret/<int:chat_id>', methods=['GET'])
+@login_required
+def get_encrypted_group_secret(chat_id):
+    """Get the encrypted group secret for the current user in a group chat."""
+    try:
+        # Verify user has access to this chat
+        user_chats = get_chatdb().getUserChats(session['username'])
+        if chat_id not in user_chats:
+            return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
+        
+        # Get encrypted group secret for this user
+        encrypted_secret_json = get_chatdb().getEncryptedGroupSecret(chat_id, session['user_id'])
+        if encrypted_secret_json:
+            import json
+            encrypted_secret = json.loads(encrypted_secret_json)
+            return jsonify({'status': 'OK', 'encrypted_group_secret': encrypted_secret})
+        else:
+            return jsonify({'status': 'ERROR', 'message': 'Group secret not found'}), 404
+    except Exception as e:
+        logging.error(f"Error getting encrypted group secret for chat {chat_id}: {e}")
+        return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
+
+@app.route('/api/e2e/group_secret/<int:chat_id>', methods=['POST'])
+@login_required
+def set_encrypted_group_secret(chat_id):
+    """
+    Set encrypted group secrets for all participants in a group chat.
+    
+    This is called when creating a new group chat or adding members.
+    The client encrypts the group secret for each participant.
+    """
+    try:
+        # Verify user has access to this chat
+        user_chats = get_chatdb().getUserChats(session['username'])
+        if chat_id not in user_chats:
+            return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
+        
+        data = request.json
+        encrypted_secrets = data.get('encrypted_secrets', {})  # Dict of user_id -> encrypted_secret
+        
+        if not encrypted_secrets:
+            return jsonify({'status': 'BAD', 'message': 'No encrypted secrets provided'}), 400
+        
+        # Set encrypted secrets for each participant
+        import json
+        success_count = 0
+        for user_id_str, encrypted_secret in encrypted_secrets.items():
+            user_id = int(user_id_str)
+            encrypted_secret_json = json.dumps(encrypted_secret)
+            if get_chatdb().setEncryptedGroupSecret(chat_id, user_id, encrypted_secret_json):
+                success_count += 1
+        
+        if success_count == len(encrypted_secrets):
+            return jsonify({'status': 'OK', 'message': f'Set {success_count} encrypted secrets'})
+        else:
+            return jsonify({'status': 'PARTIAL', 'message': f'Set {success_count}/{len(encrypted_secrets)} secrets'}), 207
+    except Exception as e:
+        logging.error(f"Error setting encrypted group secrets for chat {chat_id}: {e}")
         return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
 
 # API Routes
@@ -371,6 +431,46 @@ def add_user_to_chat():
             return jsonify({'status': 'ERROR', 'message': 'Failed to add user'}), 500
     except Exception as e:
         logging.error(f"Error adding user to chat: {e}")
+        return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
+
+@app.route('/api/remove_user_from_chat', methods=['POST'])
+@login_required
+def remove_user_from_chat():
+    """Remove a user from an existing chat."""
+    try:
+        data = request.json
+        chat_id = data.get('chat_id')
+        username = data.get('username')
+        
+        if not chat_id or not username:
+            return jsonify({'status': 'BAD', 'message': 'Chat ID and username required'}), 400
+        
+        # Verify current user has access to this chat
+        user_chats = get_chatdb().getUserChats(session['username'])
+        if chat_id not in user_chats:
+            return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
+        
+        # Don't allow removing yourself
+        if username == session['username']:
+            return jsonify({'status': 'ERROR', 'message': 'Cannot remove yourself'}), 400
+        
+        # Remove user from chat
+        if get_chatdb().removeUserFromConversation(chat_id, username):
+            # Notify via WebSocket
+            socketio.emit(
+                'user_removed',
+                {
+                    'chat_id': chat_id,
+                    'username': username,
+                    'removed_by': session['username']
+                },
+                room=f'chat_{chat_id}'
+            )
+            return jsonify({'status': 'OK', 'message': 'User removed successfully'})
+        else:
+            return jsonify({'status': 'ERROR', 'message': 'Failed to remove user'}), 500
+    except Exception as e:
+        logging.error(f"Error removing user from chat: {e}")
         return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
 
 @app.route('/api/update_chat_name', methods=['POST'])

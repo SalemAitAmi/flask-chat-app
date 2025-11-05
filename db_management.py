@@ -71,6 +71,10 @@ class ConversationParticipant(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey('user_table.id'), primary_key=True)
     joined_at = db.Column(db.Integer, default=lambda: int(datetime.now().timestamp()))
     
+    # E2E Encryption field for group chats
+    # Each participant gets the group secret encrypted with their public key
+    encrypted_group_secret = db.Column(db.Text)  # JSON serialized encrypted secret
+    
     # Add indexes
     __table_args__ = (
         db.Index('idx_participant_userid', 'user_id'),
@@ -317,6 +321,82 @@ class ChatDatabase:
         except Exception as e:
             logging.error(f"Error getting next message counter for conversation {conversation_id}: {e}")
             return 0
+    
+    def setEncryptedGroupSecret(self, conversation_id: int, user_id: int, encrypted_secret_json: str) -> bool:
+        """
+        Set the encrypted group secret for a specific participant.
+        
+        This stores the group secret encrypted with the participant's public key,
+        allowing them to decrypt it and derive the conversation's master seed.
+        
+        :param conversation_id: The conversation ID
+        :param user_id: The user ID
+        :param encrypted_secret_json: JSON-serialized encrypted group secret
+        :return: True if successful, False otherwise
+        """
+        try:
+            participant = ConversationParticipant.query.filter_by(
+                conversation_id=conversation_id,
+                user_id=user_id
+            ).first()
+            
+            if not participant:
+                logging.error(f"Participant not found: user {user_id} in conversation {conversation_id}")
+                return False
+            
+            participant.encrypted_group_secret = encrypted_secret_json
+            db.session.commit()
+            logging.debug(f"Encrypted group secret set for user {user_id} in conversation {conversation_id}")
+            return True
+        except Exception as e:
+            logging.error(f"Error setting encrypted group secret: {e}")
+            db.session.rollback()
+            return False
+    
+    def getEncryptedGroupSecret(self, conversation_id: int, user_id: int) -> Optional[str]:
+        """
+        Get the encrypted group secret for a specific participant.
+        
+        :param conversation_id: The conversation ID
+        :param user_id: The user ID
+        :return: JSON-serialized encrypted group secret, or None if not found
+        """
+        try:
+            participant = ConversationParticipant.query.filter_by(
+                conversation_id=conversation_id,
+                user_id=user_id
+            ).first()
+            
+            if participant and participant.encrypted_group_secret:
+                return participant.encrypted_group_secret
+            return None
+        except Exception as e:
+            logging.error(f"Error getting encrypted group secret: {e}")
+            return None
+    
+    def getAllEncryptedGroupSecrets(self, conversation_id: int) -> Optional[Dict[int, str]]:
+        """
+        Get all encrypted group secrets for a conversation (for all participants).
+        
+        Useful for bulk operations or verification.
+        
+        :param conversation_id: The conversation ID
+        :return: Dictionary mapping user_id to encrypted_secret_json, or None on error
+        """
+        try:
+            participants = ConversationParticipant.query.filter_by(
+                conversation_id=conversation_id
+            ).all()
+            
+            result = {}
+            for participant in participants:
+                if participant.encrypted_group_secret:
+                    result[participant.user_id] = participant.encrypted_group_secret
+            
+            return result
+        except Exception as e:
+            logging.error(f"Error getting all encrypted group secrets for conversation {conversation_id}: {e}")
+            return None
 
     # Public API methods
     def addUser(self, username: str, password: str) -> bool:
@@ -478,11 +558,11 @@ class ChatDatabase:
             # Create new conversation
             is_group = len(users) > 2
             from utils import get_utc_timestamp
-            from e2e_crypto import E2ECryptoManager
             timestamp = get_utc_timestamp()
             
-            # Generate salt nonce for E2E encryption
-            salt_nonce = E2ECryptoManager.generate_chat_nonce()
+            # Generate salt nonce for E2E encryption (using secrets module)
+            import secrets
+            salt_nonce = secrets.token_bytes(32)
             
             conv = Conversation(
                 is_group_chat=is_group,
@@ -572,6 +652,62 @@ class ChatDatabase:
             return True
         except Exception as e:
             logging.error(f"Error adding {username} to conversation {conversation_id}: {e}")
+            db.session.rollback()
+            return False
+    
+    def removeUserFromConversation(self, conversation_id: int, username: str) -> bool:
+        """
+        Remove a user from an existing conversation.
+        
+        :param conversation_id: The ID of the conversation.
+        :param username: The username to remove.
+        :return: True if successful, False otherwise.
+        """
+        try:
+            # Check if user exists
+            user = User.query.filter_by(username=username).first()
+            if not user:
+                logging.error(f"User {username} is not registered!")
+                return False
+            
+            # Check if conversation exists
+            conv = Conversation.query.get(conversation_id)
+            if not conv:
+                logging.error(f"Conversation {conversation_id} does not exist!")
+                return False
+            
+            # Check if it's a group chat (can't remove from direct chat)
+            if not conv.is_group_chat:
+                logging.error(f"Cannot remove user from direct chat {conversation_id}")
+                return False
+            
+            # Check if user is in the conversation
+            participant = ConversationParticipant.query.filter_by(
+                conversation_id=conversation_id,
+                user_id=user.id
+            ).first()
+            
+            if not participant:
+                logging.warning(f"User {username} is not in conversation {conversation_id}!")
+                return False
+            
+            # Check if removing would leave less than 3 members (minimum for group)
+            participant_count = ConversationParticipant.query.filter_by(
+                conversation_id=conversation_id
+            ).count()
+            
+            if participant_count <= 3:
+                logging.error(f"Cannot remove user: conversation {conversation_id} would have less than 3 members")
+                return False
+            
+            # Remove the participant
+            db.session.delete(participant)
+            db.session.commit()
+            
+            logging.debug(f"Removed {username} from conversation {conversation_id} successfully.")
+            return True
+        except Exception as e:
+            logging.error(f"Error removing {username} from conversation {conversation_id}: {e}")
             db.session.rollback()
             return False
 
