@@ -1,0 +1,42 @@
+2025-11-07 14:26:19,686 - root - INFO - Logging configured.
+2025-11-07 14:26:19,694 - werkzeug - WARNING -  * Debugger is active!
+2025-11-07 14:26:19,700 - werkzeug - INFO -  * Debugger PIN: 111-581-099
+2025-11-07 14:26:30,658 - root - ERROR - 404 error: 404 Not Found: The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.
+2025-11-07 14:26:33,522 - root - DEBUG - User Alice registered successfully.
+2025-11-07 14:26:33,531 - root - DEBUG - Public key bundle set for user Alice
+2025-11-07 14:26:33,531 - root - INFO - User Alice registered successfully with E2E encryption.
+2025-11-07 14:26:34,280 - root - DEBUG - User Bob registered successfully.
+2025-11-07 14:26:34,289 - root - DEBUG - Public key bundle set for user Bob
+2025-11-07 14:26:34,289 - root - INFO - User Bob registered successfully with E2E encryption.
+2025-11-07 14:26:35,019 - root - DEBUG - User Charlie registered successfully.
+2025-11-07 14:26:35,028 - root - DEBUG - Public key bundle set for user Charlie
+2025-11-07 14:26:35,028 - root - INFO - User Charlie registered successfully with E2E encryption.
+2025-11-07 14:26:35,782 - root - DEBUG - User David registered successfully.
+2025-11-07 14:26:35,790 - root - DEBUG - Public key bundle set for user David
+2025-11-07 14:26:35,790 - root - INFO - User David registered successfully with E2E encryption.
+2025-11-07 14:26:36,473 - root - DEBUG - User Eve registered successfully.
+2025-11-07 14:26:36,481 - root - DEBUG - Public key bundle set for user Eve
+2025-11-07 14:26:36,481 - root - INFO - User Eve registered successfully with E2E encryption.
+2025-11-07 14:26:37,178 - root - DEBUG - User Frank registered successfully.
+2025-11-07 14:26:37,185 - root - DEBUG - Public key bundle set for user Frank
+2025-11-07 14:26:37,185 - root - INFO - User Frank registered successfully with E2E encryption.
+2025-11-07 14:26:37,908 - root - DEBUG - User Grace registered successfully.
+2025-11-07 14:26:37,915 - root - DEBUG - Public key bundle set for user Grace
+2025-11-07 14:26:37,915 - root - INFO - User Grace registered successfully with E2E encryption.
+2025-11-07 14:26:38,644 - root - DEBUG - User Henry registered successfully.
+2025-11-07 14:26:38,652 - root - DEBUG - Public key bundle set for user Henry
+2025-11-07 14:26:38,652 - root - INFO - User Henry registered successfully with E2E encryption.
+2025-11-07 14:26:39,368 - root - DEBUG - User Iris registered successfully.
+2025-11-07 14:26:39,375 - root - DEBUG - Public key bundle set for user Iris
+2025-11-07 14:26:39,375 - root - INFO - User Iris registered successfully with E2E encryption.
+2025-11-07 14:26:40,115 - root - DEBUG - User Jack registered successfully.
+2025-11-07 14:26:40,122 - root - DEBUG - Public key bundle set for user Jack
+2025-11-07 14:26:40,122 - root - INFO - User Jack registered successfully with E2E encryption.
+2025-11-07 14:26:44,127 - root - ERROR - 404 error: 404 Not Found: The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.
+2025-11-07 14:26:44,145 - root - ERROR - 404 error: 404 Not Found: The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.
+2025-11-07 14:26:50,493 - root - WARNING - Failed login attempt for Alice.
+2025-11-07 14:26:56,128 - root - INFO - User Alice logged in successfully.
+2025-11-07 14:26:57,068 - root - ERROR - 404 error: 404 Not Found: The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.
+2025-11-07 14:27:02,358 - root - ERROR - 404 error: 404 Not Found: The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.
+2025-11-07 14:27:06,103 - root - DEBUG - Conversation created successfully with ID: 1
+2025-11-07 14:27:06,221 - root - ERROR - 404 error: 404 Not Found: The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.

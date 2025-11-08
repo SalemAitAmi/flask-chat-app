@@ -85,6 +85,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     async function initCrypto(username) {
+        console.log('[DEBUG] initCrypto called for user:', username);
+        
         if (!username) {
             console.error('initCrypto called with null/undefined username');
             return false;
@@ -139,6 +141,8 @@ document.addEventListener('DOMContentLoaded', () => {
             cryptoState.keyPair = keyPair;
             e2eCrypto.storeE2EPassphrase(passphrase);
 
+            console.log('[DEBUG] User keypair derived successfully');
+
             // Get all user's chats
             const chatsResponse = await fetch('/api/chats');
             if (chatsResponse.status !== 200) {
@@ -150,40 +154,107 @@ document.addEventListener('DOMContentLoaded', () => {
                 throw new Error('Failed to fetch chats');
             }
 
+            console.log('[DEBUG] Found', chatsData.chats.length, 'chats for user');
+
             // Initialize crypto for each chat
             for (const chat of chatsData.chats) {
                 try {
-                    // Find the other participant for direct chats
-                    const otherParticipant = chat.participants.find(p => p.username !== username);
-                    if (!otherParticipant) continue;
-
-                    // Get other user's public key
-                    const pkResponse = await fetch(`/api/e2e/public_key/${otherParticipant.username}`);
-                    if (pkResponse.status !== 200) continue;
+                    console.log('[DEBUG] Initializing chat', chat.id, 'with', chat.participants.length, 'participants');
                     
-                    const pkData = await pkResponse.json();
-                    if (pkData.status !== 'OK') continue;
-
+                    // Check if this is a group chat (more than 2 participants)
+                    const isGroupChat = chat.participants.length > 2;
+                    console.log('[DEBUG] Chat', chat.id, 'is group chat:', isGroupChat);
+                    
                     // Get chat nonce
                     const nonceResponse = await fetch(`/api/e2e/chat_nonce/${chat.id}`);
-                    if (nonceResponse.status !== 200) continue;
+                    if (nonceResponse.status !== 200) {
+                        console.error('[DEBUG] Failed to get nonce for chat', chat.id);
+                        continue;
+                    }
                     
                     const nonceData = await nonceResponse.json();
-                    if (nonceData.status !== 'OK') continue;
-
-                    // Import other user's public key
-                    const otherPublicKey = await e2eCrypto.importPublicKeyFromBundle(pkData.public_key_bundle);
-
-                    // Compute shared secret
-                    const sharedSecret = await e2eCrypto.computeSharedSecret(keyPair, otherPublicKey);
-
-                    // Derive master seed
+                    if (nonceData.status !== 'OK') {
+                        console.error('[DEBUG] Invalid nonce response for chat', chat.id);
+                        continue;
+                    }
+                    
                     const nonce = e2eCrypto.base64ToArrayBuffer(nonceData.salt_nonce);
-                    const masterSeed = await e2eCrypto.deriveMasterSeed(sharedSecret, chat.id.toString(), nonce);
-
+                    let masterSeed;
+                    
+                    if (isGroupChat) {
+                        console.log('[DEBUG] Processing group chat', chat.id);
+                        
+                        // For group chats, fetch the encrypted group secret
+                        const groupSecretResponse = await fetch(`/api/e2e/group_secret/${chat.id}`);
+                        
+                        if (groupSecretResponse.status === 200) {
+                            const groupSecretData = await groupSecretResponse.json();
+                            
+                            if (groupSecretData.status === 'OK' && groupSecretData.encrypted_group_secret) {
+                                console.log('[DEBUG] Found encrypted group secret for chat', chat.id);
+                                
+                                // Decrypt the group secret
+                                const groupSecret = await e2eCrypto.decryptGroupSecret(
+                                    groupSecretData.encrypted_group_secret,
+                                    keyPair
+                                );
+                                
+                                // Derive master seed from group secret
+                                masterSeed = await e2eCrypto.deriveGroupMasterSeed(
+                                    groupSecret,
+                                    chat.id.toString(),
+                                    nonce
+                                );
+                                
+                                console.log('[DEBUG] Group master seed derived for chat', chat.id);
+                            } else {
+                                console.warn('[DEBUG] No encrypted group secret found for group chat', chat.id);
+                                continue;
+                            }
+                        } else {
+                            console.warn('[DEBUG] Failed to fetch group secret for chat', chat.id, '- status:', groupSecretResponse.status);
+                            continue;
+                        }
+                    } else {
+                        console.log('[DEBUG] Processing direct chat', chat.id);
+                        
+                        // For direct chats, compute ECDH shared secret
+                        const otherParticipant = chat.participants.find(p => p.username !== username);
+                        if (!otherParticipant) {
+                            console.error('[DEBUG] Could not find other participant in direct chat', chat.id);
+                            continue;
+                        }
+                        
+                        console.log('[DEBUG] Other participant in direct chat:', otherParticipant.username);
+                        
+                        // Get other user's public key
+                        const pkResponse = await fetch(`/api/e2e/public_key/${otherParticipant.username}`);
+                        if (pkResponse.status !== 200) {
+                            console.error('[DEBUG] Failed to get public key for', otherParticipant.username);
+                            continue;
+                        }
+                        
+                        const pkData = await pkResponse.json();
+                        if (pkData.status !== 'OK') {
+                            console.error('[DEBUG] Invalid public key response for', otherParticipant.username);
+                            continue;
+                        }
+                        
+                        // Import other user's public key
+                        const otherPublicKey = await e2eCrypto.importPublicKeyFromBundle(pkData.public_key_bundle);
+                        
+                        // Compute shared secret
+                        const sharedSecret = await e2eCrypto.computeSharedSecret(keyPair, otherPublicKey);
+                        
+                        // Derive master seed
+                        masterSeed = await e2eCrypto.deriveMasterSeed(sharedSecret, chat.id.toString(), nonce);
+                        
+                        console.log('[DEBUG] Direct chat master seed derived for chat', chat.id);
+                    }
+                    
+                    // Find the highest message counter
                     let highestCounter = 0;
                     if (chat.messages && chat.messages.length > 0) {
-                        // Find the highest counter in existing messages
                         for (const msg of chat.messages) {
                             if (msg.message) {
                                 try {
@@ -192,66 +263,71 @@ document.addEventListener('DOMContentLoaded', () => {
                                         highestCounter = encryptedMsg.counter;
                                     }
                                 } catch (e) {
-                                    console.error('Error parsing message:', e);
+                                    console.error('[DEBUG] Error parsing message:', e);
                                 }
                             }
                         }
                     }
-
+                    
                     // Initialize conversation in E2E crypto manager
                     e2eCrypto.initializeConversation(chat.id.toString(), masterSeed);
-
+                    
                     // Decrypt last message if it exists
                     let lastMessageDecrypted = null;
                     if (chat.last_message && chat.last_message.message) {
                         try {
                             const encryptedMessage = JSON.parse(chat.last_message.message);
                             lastMessageDecrypted = e2eCrypto.decryptInboundMessage(chat.id.toString(), encryptedMessage);
+                            console.log('[DEBUG] Successfully decrypted last message for chat', chat.id);
                         } catch (error) {
-                            console.error('Error decrypting last message for chat', chat.id, error);
+                            console.error('[DEBUG] Error decrypting last message for chat', chat.id, error);
                             lastMessageDecrypted = '[Failed to decrypt]';
                         }
                     }
-
+                    
                     // Store conversation data
                     cryptoState.conversations.set(chat.id, {
                         masterSeed: masterSeed,
                         lastMessage: lastMessageDecrypted,
                         nonce: nonce,
-                        otherParticipant: otherParticipant.username,
+                        isGroupChat: isGroupChat,
+                        otherParticipant: isGroupChat ? null : otherParticipant.username,
                         nextCounter: highestCounter + 1
                     });
-
-                    console.log(`Initialized crypto for chat ${chat.id}`);
+                    
+                    console.log(`[DEBUG] Initialized crypto for chat ${chat.id} (${isGroupChat ? 'group' : 'direct'})`);
                 } catch (error) {
-                    console.error(`Failed to initialize crypto for chat ${chat.id}:`, error);
+                    console.error(`[DEBUG] Failed to initialize crypto for chat ${chat.id}:`, error);
                 }
             }
 
             cryptoState.initialized = true;
-            console.log('E2E encryption initialized successfully');
+            console.log('[DEBUG] E2E encryption initialized successfully');
             return true;
 
         } catch (error) {
-            console.error('E2E setup error:', error);
+            console.error('[DEBUG] E2E setup error:', error);
             showMessage("Error setting up E2E encryption: " + error.message, true);
             return false;
         }
     }
 
     async function initializeConversationCrypto(chatId) {
+        console.log('[DEBUG] initializeConversationCrypto called for chat:', chatId);
+        
         // Check if already initialized
         if (cryptoState.conversations.has(chatId)) {
+            console.log('[DEBUG] Conversation', chatId, 'already initialized');
             return true;
         }
 
         if (!cryptoState.initialized || !cryptoState.keyPair) {
-            console.error('Crypto not initialized');
+            console.error('[DEBUG] Crypto not initialized');
             return false;
         }
 
         try {
-            // Get chat participants to determine other user
+            // Get chat participants to determine chat type
             const chatResponse = await fetch(`/api/chat/${chatId}`);
             if (chatResponse.status !== 200) return false;
             
@@ -259,34 +335,79 @@ document.addEventListener('DOMContentLoaded', () => {
             if (chatData.status !== 'OK') return false;
 
             const chat = chatData.chat;
+            const isGroupChat = chat.participants.length > 2;
             
-            // For direct chats, find the other participant
-            const otherParticipant = chat.participants.find(p => p.username !== currentUser);
-            if (!otherParticipant) return false;
-
-            // Get other user's public key
-            const pkResponse = await fetch(`/api/e2e/public_key/${otherParticipant.username}`);
-            if (pkResponse.status !== 200) return false;
+            console.log('[DEBUG] Chat', chatId, 'has', chat.participants.length, 'participants, isGroupChat:', isGroupChat);
             
-            const pkData = await pkResponse.json();
-            if (pkData.status !== 'OK') return false;
-
             // Get chat nonce
             const nonceResponse = await fetch(`/api/e2e/chat_nonce/${chatId}`);
             if (nonceResponse.status !== 200) return false;
             
             const nonceData = await nonceResponse.json();
             if (nonceData.status !== 'OK') return false;
-
-            // Import other user's public key
-            const otherPublicKey = await e2eCrypto.importPublicKeyFromBundle(pkData.public_key_bundle);
-
-            // Compute shared secret
-            const sharedSecret = await e2eCrypto.computeSharedSecret(cryptoState.keyPair, otherPublicKey);
-
-            // Derive master seed
+            
             const nonce = e2eCrypto.base64ToArrayBuffer(nonceData.salt_nonce);
-            const masterSeed = await e2eCrypto.deriveMasterSeed(sharedSecret, chatId.toString(), nonce);
+            let masterSeed;
+            
+            if (isGroupChat) {
+                console.log('[DEBUG] Initializing group chat crypto for chat', chatId);
+                
+                // For group chats, fetch the encrypted group secret
+                const groupSecretResponse = await fetch(`/api/e2e/group_secret/${chatId}`);
+                
+                if (groupSecretResponse.status !== 200) {
+                    console.error('[DEBUG] Failed to fetch group secret for chat', chatId);
+                    return false;
+                }
+                
+                const groupSecretData = await groupSecretResponse.json();
+                
+                if (groupSecretData.status !== 'OK' || !groupSecretData.encrypted_group_secret) {
+                    console.error('[DEBUG] Invalid group secret response for chat', chatId);
+                    return false;
+                }
+                
+                console.log('[DEBUG] Decrypting group secret for chat', chatId);
+                
+                // Decrypt the group secret
+                const groupSecret = await e2eCrypto.decryptGroupSecret(
+                    groupSecretData.encrypted_group_secret,
+                    cryptoState.keyPair
+                );
+                
+                // Derive master seed from group secret
+                masterSeed = await e2eCrypto.deriveGroupMasterSeed(
+                    groupSecret,
+                    chatId.toString(),
+                    nonce
+                );
+                
+                console.log('[DEBUG] Group master seed derived for chat', chatId);
+            } else {
+                console.log('[DEBUG] Initializing direct chat crypto for chat', chatId);
+                
+                // For direct chats, find the other participant
+                const otherParticipant = chat.participants.find(p => p.username !== currentUser);
+                if (!otherParticipant) return false;
+                
+                // Get other user's public key
+                const pkResponse = await fetch(`/api/e2e/public_key/${otherParticipant.username}`);
+                if (pkResponse.status !== 200) return false;
+                
+                const pkData = await pkResponse.json();
+                if (pkData.status !== 'OK') return false;
+                
+                // Import other user's public key
+                const otherPublicKey = await e2eCrypto.importPublicKeyFromBundle(pkData.public_key_bundle);
+                
+                // Compute shared secret
+                const sharedSecret = await e2eCrypto.computeSharedSecret(cryptoState.keyPair, otherPublicKey);
+                
+                // Derive master seed
+                masterSeed = await e2eCrypto.deriveMasterSeed(sharedSecret, chatId.toString(), nonce);
+                
+                console.log('[DEBUG] Direct chat master seed derived for chat', chatId);
+            }
 
             let highestCounter = 0;
             if (chatData.chat.messages && chatData.chat.messages.length > 0) {
@@ -298,7 +419,7 @@ document.addEventListener('DOMContentLoaded', () => {
                                 highestCounter = encryptedMsg.counter;
                             }
                         } catch (e) {
-                            console.error('Error parsing message:', e);
+                            console.error('[DEBUG] Error parsing message:', e);
                         }
                     }
                 }
@@ -309,17 +430,120 @@ document.addEventListener('DOMContentLoaded', () => {
 
             // Store conversation data
             cryptoState.conversations.set(chatId, {
-            masterSeed: masterSeed,
-            nonce: nonce,
-            otherParticipant: otherParticipant.username,
-            nextCounter: highestCounter + 1
-        });
+                masterSeed: masterSeed,
+                nonce: nonce,
+                isGroupChat: isGroupChat,
+                otherParticipant: isGroupChat ? null : otherParticipant.username,
+                nextCounter: highestCounter + 1
+            });
 
-        console.log(`Conversation ${chatId} crypto initialized with next counter: ${highestCounter + 1}`);
-        return true;
+            console.log(`[DEBUG] Conversation ${chatId} crypto initialized with next counter: ${highestCounter + 1}`);
+            return true;
         } catch (error) {
-            console.error('Conversation crypto initialization error:', error);
+            console.error('[DEBUG] Conversation crypto initialization error:', error);
             return false;
+        }
+    }
+
+    // Create chat functionality with group support
+    async function createGroupChat(participantUsernames) {
+        console.log('[DEBUG] Creating group chat with participants:', participantUsernames);
+        
+        try {
+            // First create the chat on the server
+            const createResponse = await fetch('/api/create_chat', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    participants: participantUsernames
+                })
+            });
+            
+            const createData = await createResponse.json();
+            if (createData.status !== 'OK') {
+                throw new Error('Failed to create chat: ' + createData.message);
+            }
+            
+            const chatId = createData.chat_id;
+            console.log('[DEBUG] Chat created with ID:', chatId);
+            
+            // Check if this is a group chat
+            const allParticipants = [...participantUsernames];
+            if (!allParticipants.includes(currentUser)) {
+                allParticipants.push(currentUser);
+            }
+            
+            const isGroupChat = allParticipants.length > 2;
+            
+            if (isGroupChat) {
+                console.log('[DEBUG] Setting up encryption for group chat', chatId);
+                
+                // Generate a random group secret
+                const groupSecret = e2eCrypto.generateGroupSecret();
+                console.log('[DEBUG] Generated group secret');
+                
+                // Get public keys for all participants
+                const encryptedSecrets = {};
+                
+                for (const username of allParticipants) {
+                    console.log('[DEBUG] Encrypting group secret for', username);
+                    
+                    // Get user's public key
+                    const pkResponse = await fetch(`/api/e2e/public_key/${username}`);
+                    if (pkResponse.status !== 200) {
+                        console.error('[DEBUG] Failed to get public key for', username);
+                        continue;
+                    }
+                    
+                    const pkData = await pkResponse.json();
+                    if (pkData.status !== 'OK') {
+                        console.error('[DEBUG] Invalid public key response for', username);
+                        continue;
+                    }
+                    
+                    // Get user ID
+                    const userResponse = await fetch('/api/users');
+                    const userData = await userResponse.json();
+                    
+                    // This is a workaround - we'd need a better API to get user IDs
+                    // For now, we'll use the index + 1 as a simple ID mapping
+                    // In production, the server should provide user IDs properly
+                    const userIndex = userData.users.indexOf(username);
+                    const userId = userIndex + 1; // Simple mapping for demo
+                    
+                    // Encrypt group secret for this user
+                    const encryptedSecret = await e2eCrypto.encryptGroupSecretForMember(
+                        groupSecret,
+                        pkData.public_key_bundle
+                    );
+                    
+                    encryptedSecrets[userId] = encryptedSecret;
+                    console.log('[DEBUG] Encrypted group secret for user', username, 'with ID', userId);
+                }
+                
+                console.log('[DEBUG] Sending encrypted group secrets to server');
+                
+                // Send encrypted secrets to server
+                const secretsResponse = await fetch(`/api/e2e/group_secret/${chatId}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        encrypted_secrets: encryptedSecrets
+                    })
+                });
+                
+                if (secretsResponse.status !== 200) {
+                    console.error('[DEBUG] Failed to set group secrets on server');
+                }
+                
+                const secretsData = await secretsResponse.json();
+                console.log('[DEBUG] Server response for group secrets:', secretsData);
+            }
+            
+            return chatId;
+        } catch (error) {
+            console.error('[DEBUG] Error creating group chat:', error);
+            throw error;
         }
     }
 
@@ -519,7 +743,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 <a href="/chat/${chat.id}" class="block bg-white hover:bg-gray-100 rounded-lg p-4 transition-colors border border-gray-200">
                     <div class="flex justify-between items-start">
                         <div class="flex-1 min-w-0">
-                            <h3 class="font-semibold text-gray-800 truncate">${chatName}</h3>
+                            <h3 class="font-semibold text-gray-800 truncate">
+                                ${chatName}
+                                ${chat.type === 'group' ? '<span class="ml-2 text-xs bg-blue-100 text-blue-800 px-2 py-1 rounded">Group</span>' : ''}
+                            </h3>
                             <p class="text-gray-500 text-sm mt-1 truncate">${truncatedMessage}</p>
                         </div>
                         <span class="text-gray-400 text-xs ml-2 flex-shrink-0">${timeAgo}</span>
@@ -556,7 +783,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         
         currentUser = username;
-        console.log('Initializing chat page for user:', username);
+        console.log('[DEBUG] Initializing chat page for user:', username, 'chat:', chatId);
         
         // Initialize crypto if not already done
         if (!cryptoState.initialized) {
@@ -588,6 +815,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function loadChatData(chatId) {
         try {
+            console.log('[DEBUG] Loading chat data for chat:', chatId);
+            
             // Hide loading spinner and show messages
             const loadingElement = document.getElementById('loading');
             if (loadingElement) {
@@ -613,6 +842,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
             
+            console.log('[DEBUG] Chat has', chat.messages ? chat.messages.length : 0, 'messages');
+            
             // After loading messages, ensure our counter is synced
             if (chat.messages && chat.messages.length > 0) {
                 let highestCounter = 0;
@@ -624,7 +855,7 @@ document.addEventListener('DOMContentLoaded', () => {
                                 highestCounter = encryptedMsg.counter;
                             }
                         } catch (e) {
-                            console.error('Error parsing message:', e);
+                            console.error('[DEBUG] Error parsing message:', e);
                         }
                     }
                 }
@@ -638,13 +869,13 @@ document.addEventListener('DOMContentLoaded', () => {
                     convState.nextCounter = highestCounter + 1;
                 }
                 
-                console.log(`Synced counter for chat ${chatId} to ${highestCounter + 1}`);
+                console.log(`[DEBUG] Synced counter for chat ${chatId} to ${highestCounter + 1}`);
             }
 
             // Display messages
             await displayMessages(chat.messages, chatId);
         } catch (error) {
-            console.error('Error loading chat:', error);
+            console.error('[DEBUG] Error loading chat:', error);
             showMessage('Error loading chat data', true);
         }
     }
@@ -663,6 +894,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Get chat type and participants
         const isGroupChat = window.chatData.participants.length > 2;
+        console.log('[DEBUG] Displaying', messages.length, 'messages for', isGroupChat ? 'group' : 'direct', 'chat');
+        
+        // Track decryption statistics
+        let successfulDecryptions = 0;
+        let failedDecryptions = 0;
         
         // Group messages by date
         const messagesByDate = groupMessagesByDate(messages, chatId);
@@ -679,16 +915,19 @@ document.addEventListener('DOMContentLoaded', () => {
                 let messageText = '';
                 
                 if (message.message) {
-                    const encryptedMessage = JSON.parse(message.message);
                     try {
+                        const encryptedMessage = JSON.parse(message.message);
                         messageText = e2eCrypto.decryptInboundMessage(chatId.toString(), encryptedMessage);
+                        successfulDecryptions++;
                     } catch (error) {
-                        console.error('Decryption error:', error);
+                        console.error('[DEBUG] Decryption error for message from', message.sender, ':', error);
                         messageText = '[Failed to decrypt]';
+                        failedDecryptions++;
                     }
                 }
                 else {
                     messageText = '[Invalid message format]';
+                    failedDecryptions++;
                 }
 
                 const messageDiv = document.createElement('div');
@@ -710,6 +949,8 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
+        console.log('[DEBUG] Decryption statistics: Success:', successfulDecryptions, 'Failed:', failedDecryptions);
+        
         // Scroll to bottom
         container.scrollTop = container.scrollHeight;
     }
@@ -759,7 +1000,7 @@ document.addEventListener('DOMContentLoaded', () => {
         socket = io();
         
         socket.on('connect', () => {
-            console.log('WebSocket connected');
+            console.log('[DEBUG] WebSocket connected');
             socket.emit('join_chat', { chat_id: chatId });
         });
         
@@ -770,7 +1011,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
         
         socket.on('disconnect', () => {
-            console.log('WebSocket disconnected');
+            console.log('[DEBUG] WebSocket disconnected');
         });
     }
 
@@ -789,8 +1030,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (messageData.encrypted_message) {
             try {
                 messageText = await e2eCrypto.decryptInboundMessage(currentChat.toString(), messageData.encrypted_message);
+                console.log('[DEBUG] Successfully decrypted incoming message');
             } catch (error) {
-                console.error('Decryption error:', error);
+                console.error('[DEBUG] Decryption error for incoming message:', error);
                 messageText = '[Failed to decrypt]';
             }
         } else {
@@ -865,11 +1107,11 @@ document.addEventListener('DOMContentLoaded', () => {
         const charCounter = document.getElementById('char-counter');
         
         if (!messageForm || !messageInput) {
-            console.error('Message form elements not found');
+            console.error('[DEBUG] Message form elements not found');
             return;
         }
 
-        console.log('Setting up message form for chat', chatId);
+        console.log('[DEBUG] Setting up message form for chat', chatId);
 
         // Auto-resize textarea
         function autoResize() {
@@ -908,7 +1150,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 // Get next message counter
                 const counter = e2eCrypto.getCurrentCounter(chatId.toString());
                 
-                console.log('Encrypting message with counter:', counter);
+                console.log('[DEBUG] Encrypting message with counter:', counter);
                 
                 // Encrypt message
                 const encryptedMessage = await e2eCrypto.encryptOutboundMessage(chatId.toString(), messageText, counter);
@@ -936,12 +1178,12 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                     messageInput.value = '';
                     autoResize(); // Reset height
-                    console.log('Message sent successfully');
+                    console.log('[DEBUG] Message sent successfully');
                 } else {
                     showMessage('Error sending message: ' + data.message, true);
                 }
             } catch (error) {
-                console.error('Error sending message:', error);
+                console.error('[DEBUG] Error sending message:', error);
                 showMessage('Error sending message: ' + error.message, true);
             }
         });
@@ -1029,42 +1271,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
             
+            console.log('[DEBUG] Creating chat with recipients:', selectedRecipients);
+            
             try {
-                // Check if this is a direct chat (only one recipient)
-                if (selectedRecipients.length === 1) {
-                    // Check if a direct chat already exists with this user
-                    const existingChatsResponse = await fetch('/api/chats');
-                    const existingChatsData = await existingChatsResponse.json();
-                    
-                    if (existingChatsData.status === 'OK') {
-                        const existingDirectChat = existingChatsData.chats.find(chat => 
-                            chat.type === 'direct' && 
-                            chat.participants.some(p => p.username === selectedRecipients[0])
-                        );
-                        
-                        if (existingDirectChat) {
-                            showMessage('A direct chat with this user already exists', true);
-                            return;
-                        }
-                    }
-                }
-                
-                const response = await fetch('/api/create_chat', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        participants: selectedRecipients
-                    })
-                });
-                
-                const data = await response.json();
-                if (data.status === 'OK') {
-                    window.location.href = `/chat/${data.chat_id}`;
-                } else {
-                    showMessage('Error creating chat: ' + data.message, true);
-                }
+                // Use the new createGroupChat function for proper encryption setup
+                const chatId = await createGroupChat(selectedRecipients);
+                window.location.href = `/chat/${chatId}`;
             } catch (error) {
-                console.error('Error creating chat:', error);
+                console.error('[DEBUG] Error creating chat:', error);
                 showMessage('Error creating chat', true);
             }
         });
