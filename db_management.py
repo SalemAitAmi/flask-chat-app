@@ -1,4 +1,11 @@
 #!/usr/bin/python3
+"""
+Database management module for Flask Chat Application.
+
+This module provides database operations using SQLAlchemy ORM.
+Handles user management, conversation management, and message storage.
+"""
+
 import logging
 from werkzeug.security import generate_password_hash
 from datetime import datetime
@@ -7,11 +14,15 @@ from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import func, desc
 
 
-# Initialize SQLAlchemy
 db = SQLAlchemy()
 
-# Define Models
+
+# ============================================================================
+# DATABASE MODELS
+# ============================================================================
+
 class User(db.Model):
+    """User model for authentication and profile data."""
     __tablename__ = 'user_table'
     
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
@@ -20,15 +31,14 @@ class User(db.Model):
     timezone = db.Column(db.String(64), nullable=False, default='UTC')
     created_at = db.Column(db.Integer, default=lambda: int(datetime.now().timestamp()))
     
-    # E2E Encryption fields
-    public_key_bundle = db.Column(db.Text)  # JSON serialized PublicKeyBundle
-    passphrase_salt = db.Column(db.LargeBinary)  # Salt for passphrase-based key derivation
+    public_key_bundle = db.Column(db.Text)
+    passphrase_salt = db.Column(db.LargeBinary)
     
-    # Relationships
     sent_messages = db.relationship('Message', backref='sender', lazy='dynamic', foreign_keys='Message.sender_id')
     conversations = db.relationship('ConversationParticipant', backref='user', lazy='dynamic')
 
     def to_dict(self):
+        """Convert user to dictionary."""
         return {
             'id': self.id,
             'username': self.username,
@@ -39,6 +49,7 @@ class User(db.Model):
 
 
 class Conversation(db.Model):
+    """Conversation model for chat sessions."""
     __tablename__ = 'conversations'
     
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
@@ -47,14 +58,13 @@ class Conversation(db.Model):
     created_at = db.Column(db.Integer, nullable=False)
     last_message_at = db.Column(db.Integer, index=True)
     
-    # E2E Encryption fields
-    salt_nonce = db.Column(db.LargeBinary)  # Random nonce for master seed derivation
+    salt_nonce = db.Column(db.LargeBinary)
     
-    # Relationships
     messages = db.relationship('Message', backref='conversation', lazy='dynamic', cascade='all, delete-orphan')
     participants = db.relationship('ConversationParticipant', backref='conversation', lazy='dynamic', cascade='all, delete-orphan')
 
     def to_dict(self):
+        """Convert conversation to dictionary."""
         return {
             'id': self.id,
             'name': self.name,
@@ -65,17 +75,13 @@ class Conversation(db.Model):
 
 
 class ConversationParticipant(db.Model):
+    """Model for chat participants (many-to-many relationship)."""
     __tablename__ = 'conversation_participants'
     
     conversation_id = db.Column(db.Integer, db.ForeignKey('conversations.id'), primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey('user_table.id'), primary_key=True)
     joined_at = db.Column(db.Integer, default=lambda: int(datetime.now().timestamp()))
     
-    # E2E Encryption field for group chats
-    # Each participant gets the group secret encrypted with their public key
-    encrypted_group_secret = db.Column(db.Text)  # JSON serialized encrypted secret
-    
-    # Add indexes
     __table_args__ = (
         db.Index('idx_participant_userid', 'user_id'),
         db.Index('idx_participant_convid', 'conversation_id'),
@@ -83,6 +89,7 @@ class ConversationParticipant(db.Model):
 
 
 class Message(db.Model):
+    """Model for encrypted chat messages."""
     __tablename__ = 'messages'
     
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
@@ -90,16 +97,14 @@ class Message(db.Model):
     sender_id = db.Column(db.Integer, db.ForeignKey('user_table.id'), nullable=False)
     message = db.Column(db.Text, nullable=False)
     timestamp = db.Column(db.Integer, default=lambda: int(datetime.now().timestamp()), index=True)
+    message_counter = db.Column(db.Integer, nullable=False, default=0)
     
-    # E2E Encryption fields
-    message_counter = db.Column(db.Integer, nullable=False, default=0)  # For HKDF chain
-    
-    # Add composite index for performance
     __table_args__ = (
         db.Index('idx_msg_convid_time', 'conversation_id', 'timestamp'),
     )
 
     def to_dict(self):
+        """Convert message to dictionary."""
         return {
             'id': self.id,
             'conversation_id': self.conversation_id,
@@ -111,19 +116,26 @@ class Message(db.Model):
         }
 
 
+# ============================================================================
+# DATABASE CLASS
+# ============================================================================
+
 class ChatDatabase:
-    """Database class for managing chat operations using SQLAlchemy."""
+    """Database wrapper class for chat operations using SQLAlchemy."""
 
     def __init__(self, database_name):
         """
-        Initialize the database connection.
-        This class now serves as a wrapper around SQLAlchemy models.
+        Initialize the database connection wrapper.
         
-        :param database_name: Name of the SQLite database file (kept for compatibility).
+        Args:
+            database_name: Name of the SQLite database file
         """
         self.database_name = database_name
-        
 
+    # ========================================================================
+    # DATABASE INITIALIZATION
+    # ========================================================================
+        
     def createTables(self):
         """Create all necessary database tables."""
         try:
@@ -134,15 +146,12 @@ class ChatDatabase:
             
     def createIndexes(self):
         """Create database indexes for performance optimization."""
-        # Indexes are now defined in the model classes
-        # This method is kept for backward compatibility
         logging.info("Database indexes created successfully.")
 
-    def generateSampleData(self):
-        """Sample data generation is now handled client-side for E2E encryption."""
-        logging.info("Sample data generation skipped - handled client-side for E2E encryption.")
+    # ========================================================================
+    # HELPER METHODS
+    # ========================================================================
 
-    # Helper functions (unexposed)
     def _getUserIdFromUsername(self, username: str) -> Optional[int]:
         """Get user ID from username."""
         try:
@@ -169,7 +178,6 @@ class ChatDatabase:
             if not conv:
                 return None
             
-            # Get participants
             participants = []
             for cp in conv.participants:
                 participants.append({
@@ -177,7 +185,6 @@ class ChatDatabase:
                     'username': cp.user.username
                 })
             
-            # Get messages
             messages = []
             for msg in conv.messages.order_by(Message.timestamp):
                 messages.append({
@@ -208,7 +215,6 @@ class ChatDatabase:
             if not conv:
                 return None
             
-            # Get participants
             participants = []
             for cp in conv.participants:
                 participants.append({
@@ -217,7 +223,6 @@ class ChatDatabase:
                     'joined_at': cp.joined_at
                 })
             
-            # Get messages
             messages = []
             for msg in conv.messages.order_by(Message.timestamp):
                 messages.append({
@@ -241,171 +246,20 @@ class ChatDatabase:
             logging.error(f"Error getting group chat {chat_id}: {e}")
             return None
 
-    # E2E Encryption API methods
-    def setUserPublicKeyBundle(self, username: str, public_key_bundle_json: str, passphrase_salt: bytes) -> bool:
-        """Store a user's public key bundle and passphrase salt."""
-        try:
-            user = User.query.filter_by(username=username).first()
-            if not user:
-                logging.error(f"User {username} not found when setting public key bundle")
-                return False
-            
-            user.public_key_bundle = public_key_bundle_json
-            user.passphrase_salt = passphrase_salt
-            db.session.commit()
-            logging.debug(f"Public key bundle set for user {username}")
-            return True
-        except Exception as e:
-            logging.error(f"Error setting public key bundle for {username}: {e}")
-            db.session.rollback()
-            return False
-    
-    def getUserPublicKeyBundle(self, username: str) -> Optional[str]:
-        """Get a user's public key bundle JSON."""
-        try:
-            user = User.query.filter_by(username=username).first()
-            if user and user.public_key_bundle:
-                return user.public_key_bundle
-            return None
-        except Exception as e:
-            logging.error(f"Error getting public key bundle for {username}: {e}")
-            return None
-    
-    def getUserPassphraseSalt(self, username: str) -> Optional[bytes]:
-        """Get a user's passphrase salt."""
-        try:
-            user = User.query.filter_by(username=username).first()
-            if user and user.passphrase_salt:
-                return user.passphrase_salt
-            return None
-        except Exception as e:
-            logging.error(f"Error getting passphrase salt for {username}: {e}")
-            return None
-    
-    def setChatSaltNonce(self, conversation_id: int, salt_nonce: bytes) -> bool:
-        """Set the salt nonce for a conversation."""
-        try:
-            conv = Conversation.query.get(conversation_id)
-            if not conv:
-                logging.error(f"Conversation {conversation_id} not found")
-                return False
-            
-            conv.salt_nonce = salt_nonce
-            db.session.commit()
-            logging.debug(f"Salt nonce set for conversation {conversation_id}")
-            return True
-        except Exception as e:
-            logging.error(f"Error setting salt nonce for conversation {conversation_id}: {e}")
-            db.session.rollback()
-            return False
-    
-    def getChatSaltNonce(self, conversation_id: int) -> Optional[bytes]:
-        """Get the salt nonce for a conversation."""
-        try:
-            conv = Conversation.query.get(conversation_id)
-            if conv and conv.salt_nonce:
-                return conv.salt_nonce
-            return None
-        except Exception as e:
-            logging.error(f"Error getting salt nonce for conversation {conversation_id}: {e}")
-            return None
-    
-    def getNextMessageCounter(self, conversation_id: int) -> int:
-        """Get the next message counter for a conversation."""
-        try:
-            last_message = Message.query.filter_by(conversation_id=conversation_id).order_by(Message.message_counter.desc()).first()
-            if last_message:
-                return last_message.message_counter + 1
-            else:
-                return 0
-        except Exception as e:
-            logging.error(f"Error getting next message counter for conversation {conversation_id}: {e}")
-            return 0
-    
-    def setEncryptedGroupSecret(self, conversation_id: int, user_id: int, encrypted_secret_json: str) -> bool:
-        """
-        Set the encrypted group secret for a specific participant.
-        
-        This stores the group secret encrypted with the participant's public key,
-        allowing them to decrypt it and derive the conversation's master seed.
-        
-        :param conversation_id: The conversation ID
-        :param user_id: The user ID
-        :param encrypted_secret_json: JSON-serialized encrypted group secret
-        :return: True if successful, False otherwise
-        """
-        try:
-            participant = ConversationParticipant.query.filter_by(
-                conversation_id=conversation_id,
-                user_id=user_id
-            ).first()
-            
-            if not participant:
-                logging.error(f"Participant not found: user {user_id} in conversation {conversation_id}")
-                return False
-            
-            participant.encrypted_group_secret = encrypted_secret_json
-            db.session.commit()
-            logging.debug(f"Encrypted group secret set for user {user_id} in conversation {conversation_id}")
-            return True
-        except Exception as e:
-            logging.error(f"Error setting encrypted group secret: {e}")
-            db.session.rollback()
-            return False
-    
-    def getEncryptedGroupSecret(self, conversation_id: int, user_id: int) -> Optional[str]:
-        """
-        Get the encrypted group secret for a specific participant.
-        
-        :param conversation_id: The conversation ID
-        :param user_id: The user ID
-        :return: JSON-serialized encrypted group secret, or None if not found
-        """
-        try:
-            participant = ConversationParticipant.query.filter_by(
-                conversation_id=conversation_id,
-                user_id=user_id
-            ).first()
-            
-            if participant and participant.encrypted_group_secret:
-                return participant.encrypted_group_secret
-            return None
-        except Exception as e:
-            logging.error(f"Error getting encrypted group secret: {e}")
-            return None
-    
-    def getAllEncryptedGroupSecrets(self, conversation_id: int) -> Optional[Dict[int, str]]:
-        """
-        Get all encrypted group secrets for a conversation (for all participants).
-        
-        Useful for bulk operations or verification.
-        
-        :param conversation_id: The conversation ID
-        :return: Dictionary mapping user_id to encrypted_secret_json, or None on error
-        """
-        try:
-            participants = ConversationParticipant.query.filter_by(
-                conversation_id=conversation_id
-            ).all()
-            
-            result = {}
-            for participant in participants:
-                if participant.encrypted_group_secret:
-                    result[participant.user_id] = participant.encrypted_group_secret
-            
-            return result
-        except Exception as e:
-            logging.error(f"Error getting all encrypted group secrets for conversation {conversation_id}: {e}")
-            return None
+    # ========================================================================
+    # USER MANAGEMENT
+    # ========================================================================
 
-    # Public API methods
     def addUser(self, username: str, password: str) -> bool:
         """
-        Add a new user to the user_table.
+        Add a new user to the database.
 
-        :param username: The username to add.
-        :param password: The plaintext password (will be hashed).
-        :return: True if the user was added successfully, False if the user already exists or an error occurs.
+        Args:
+            username: The username to add
+            password: The plaintext password (will be hashed)
+
+        Returns:
+            True if successful, False if user exists or error occurs
         """
         try:
             existing_user = User.query.filter_by(username=username).first()
@@ -426,10 +280,13 @@ class ChatDatabase:
 
     def getUser(self, username: str) -> Optional[Dict]:
         """
-        Fetch a user record from the user_table.
+        Fetch a user record from the database.
 
-        :param username: The username to fetch.
-        :return: The user record as a dictionary if found, otherwise None.
+        Args:
+            username: The username to fetch
+
+        Returns:
+            User record as dictionary if found, None otherwise
         """
         try:
             user = User.query.filter_by(username=username).first()
@@ -442,9 +299,10 @@ class ChatDatabase:
 
     def getAllUsers(self) -> Optional[List[Dict]]:
         """
-        Retrieve all users from the user_table.
+        Retrieve all users from the database.
 
-        :return: A list of user records as dictionaries, or None if an error occurs.
+        Returns:
+            List of user records as dictionaries, or None on error
         """
         try:
             users = User.query.all()
@@ -454,12 +312,177 @@ class ChatDatabase:
             logging.error(f"Error fetching all users: {e}")
             return None
 
+    def updateUserTimezone(self, username: str, timezone: str) -> bool:
+        """
+        Update user's timezone preference.
+
+        Args:
+            username: The username to update
+            timezone: The timezone string
+
+        Returns:
+            True if successful, False otherwise
+        """
+        try:
+            user = User.query.filter_by(username=username).first()
+            if user:
+                user.timezone = timezone
+                db.session.commit()
+                return True
+            return False
+        except Exception as e:
+            logging.error(f"Error updating timezone for {username}: {e}")
+            db.session.rollback()
+            return False
+
+    # ========================================================================
+    # E2E ENCRYPTION METHODS
+    # ========================================================================
+
+    def setUserPublicKeyBundle(self, username: str, public_key_bundle_json: str, passphrase_salt: bytes) -> bool:
+        """
+        Store a user's public key bundle and passphrase salt.
+
+        Args:
+            username: The username
+            public_key_bundle_json: JSON serialized public key bundle
+            passphrase_salt: Salt for passphrase-based key derivation
+
+        Returns:
+            True if successful, False otherwise
+        """
+        try:
+            user = User.query.filter_by(username=username).first()
+            if not user:
+                logging.error(f"User {username} not found when setting public key bundle")
+                return False
+            
+            user.public_key_bundle = public_key_bundle_json
+            user.passphrase_salt = passphrase_salt
+            db.session.commit()
+            logging.debug(f"Public key bundle set for user {username}")
+            return True
+        except Exception as e:
+            logging.error(f"Error setting public key bundle for {username}: {e}")
+            db.session.rollback()
+            return False
+    
+    def getUserPublicKeyBundle(self, username: str) -> Optional[str]:
+        """
+        Get a user's public key bundle JSON.
+
+        Args:
+            username: The username
+
+        Returns:
+            JSON serialized public key bundle, or None if not found
+        """
+        try:
+            user = User.query.filter_by(username=username).first()
+            if user and user.public_key_bundle:
+                return user.public_key_bundle
+            return None
+        except Exception as e:
+            logging.error(f"Error getting public key bundle for {username}: {e}")
+            return None
+    
+    def getUserPassphraseSalt(self, username: str) -> Optional[bytes]:
+        """
+        Get a user's passphrase salt.
+
+        Args:
+            username: The username
+
+        Returns:
+            Passphrase salt bytes, or None if not found
+        """
+        try:
+            user = User.query.filter_by(username=username).first()
+            if user and user.passphrase_salt:
+                return user.passphrase_salt
+            return None
+        except Exception as e:
+            logging.error(f"Error getting passphrase salt for {username}: {e}")
+            return None
+    
+    def setChatSaltNonce(self, conversation_id: int, salt_nonce: bytes) -> bool:
+        """
+        Set the salt nonce for a conversation.
+
+        Args:
+            conversation_id: The conversation ID
+            salt_nonce: Salt nonce bytes for encryption
+
+        Returns:
+            True if successful, False otherwise
+        """
+        try:
+            conv = Conversation.query.get(conversation_id)
+            if not conv:
+                logging.error(f"Conversation {conversation_id} not found")
+                return False
+            
+            conv.salt_nonce = salt_nonce
+            db.session.commit()
+            logging.debug(f"Salt nonce set for conversation {conversation_id}")
+            return True
+        except Exception as e:
+            logging.error(f"Error setting salt nonce for conversation {conversation_id}: {e}")
+            db.session.rollback()
+            return False
+    
+    def getChatSaltNonce(self, conversation_id: int) -> Optional[bytes]:
+        """
+        Get the salt nonce for a conversation.
+
+        Args:
+            conversation_id: The conversation ID
+
+        Returns:
+            Salt nonce bytes, or None if not found
+        """
+        try:
+            conv = Conversation.query.get(conversation_id)
+            if conv and conv.salt_nonce:
+                return conv.salt_nonce
+            return None
+        except Exception as e:
+            logging.error(f"Error getting salt nonce for conversation {conversation_id}: {e}")
+            return None
+    
+    def getNextMessageCounter(self, conversation_id: int) -> int:
+        """
+        Get the next message counter for a conversation.
+
+        Args:
+            conversation_id: The conversation ID
+
+        Returns:
+            Next message counter value (0 if no messages)
+        """
+        try:
+            last_message = Message.query.filter_by(conversation_id=conversation_id).order_by(Message.message_counter.desc()).first()
+            if last_message:
+                return last_message.message_counter + 1
+            else:
+                return 0
+        except Exception as e:
+            logging.error(f"Error getting next message counter for conversation {conversation_id}: {e}")
+            return 0
+
+    # ========================================================================
+    # CONVERSATION MANAGEMENT
+    # ========================================================================
+
     def getChat(self, chat_id: int) -> Optional[Dict]:
         """
         Get a complete chat by its ID.
         
-        :param chat_id: The ID of the chat to retrieve.
-        :return: A dictionary containing the entire chat data or None if not found.
+        Args:
+            chat_id: The ID of the chat to retrieve
+
+        Returns:
+            Dictionary containing entire chat data or None if not found
         """
         try:
             conv = Conversation.query.get(chat_id)
@@ -480,15 +503,17 @@ class ChatDatabase:
         """
         Get all chat IDs for a user.
         
-        :param username: The username to get chats for.
-        :return: A list of chat IDs or None if error.
+        Args:
+            username: The username to get chats for
+
+        Returns:
+            List of chat IDs or None if error
         """
         try:
             user = User.query.filter_by(username=username).first()
             if not user:
                 return []
             
-            # Get all conversations where user is a participant
             conversations = db.session.query(Conversation.id).join(
                 ConversationParticipant, 
                 Conversation.id == ConversationParticipant.conversation_id
@@ -507,19 +532,21 @@ class ChatDatabase:
         """
         Create a new conversation between users.
         
-        :param usernames: Variable number of usernames to include in the conversation.
-        :return: The conversation ID if created successfully, None otherwise.
+        Args:
+            usernames: Variable number of usernames to include
+
+        Returns:
+            Conversation ID if created successfully, None otherwise
         """
         if len(usernames) < 2:
             logging.error("At least two users are required to create a conversation.")
             return None
         
-        if len(usernames) > 16:  # Max group size
+        if len(usernames) > 16:
             logging.error("Cannot create conversation with more than 16 users.")
             return None
             
         try:
-            # Get user IDs and check if all users exist
             users = []
             for username in usernames:
                 user = User.query.filter_by(username=username).first()
@@ -528,13 +555,10 @@ class ChatDatabase:
                     return None
                 users.append(user)
             
-            # Remove duplicates
             users = list(set(users))
             user_ids = [u.id for u in users]
             
-            # For two users, check if they already have a direct conversation
             if len(users) == 2:
-                # Check for existing direct conversation
                 existing_conv = db.session.query(Conversation).join(
                     ConversationParticipant,
                     Conversation.id == ConversationParticipant.conversation_id
@@ -546,7 +570,6 @@ class ChatDatabase:
                 ).first()
                 
                 if existing_conv:
-                    # Verify it only has these two users
                     participant_count = ConversationParticipant.query.filter_by(
                         conversation_id=existing_conv.id
                     ).count()
@@ -555,12 +578,10 @@ class ChatDatabase:
                         logging.warning("Direct conversation already exists!")
                         return existing_conv.id
             
-            # Create new conversation
             is_group = len(users) > 2
             from utils import get_utc_timestamp
             timestamp = get_utc_timestamp()
             
-            # Generate salt nonce for E2E encryption (using secrets module)
             import secrets
             salt_nonce = secrets.token_bytes(32)
             
@@ -570,9 +591,8 @@ class ChatDatabase:
                 salt_nonce=salt_nonce
             )
             db.session.add(conv)
-            db.session.flush()  # Get the ID
+            db.session.flush()
             
-            # Add all users to the conversation
             for user in users:
                 participant = ConversationParticipant(
                     conversation_id=conv.id,
@@ -588,32 +608,32 @@ class ChatDatabase:
             logging.error(f"Error creating conversation: {e}")
             try:
                 db.session.rollback()
-            except Exception as e:
-                logging.error(f"Rollback failed: {e}")
+            except Exception:
+                pass
             return None
 
     def addUserToConversation(self, conversation_id: int, username: str) -> bool:
         """
-        Add a user to an existing conversation. If it's a direct chat, convert it to a group chat.
+        Add a user to an existing conversation.
         
-        :param conversation_id: The ID of the conversation.
-        :param username: The username to add.
-        :return: True if successful, False otherwise.
+        Args:
+            conversation_id: The ID of the conversation
+            username: The username to add
+
+        Returns:
+            True if successful, False otherwise
         """
         try:
-            # Check if user exists
             user = User.query.filter_by(username=username).first()
             if not user:
                 logging.error(f"User {username} is not registered!")
                 return False
             
-            # Check if conversation exists
             conv = Conversation.query.get(conversation_id)
             if not conv:
                 logging.error(f"Conversation {conversation_id} does not exist!")
                 return False
             
-            # Check if user is already in the conversation
             existing = ConversationParticipant.query.filter_by(
                 conversation_id=conversation_id,
                 user_id=user.id
@@ -622,7 +642,6 @@ class ChatDatabase:
                 logging.warning(f"User {username} is already in conversation {conversation_id}!")
                 return True
             
-            # Check current participant count
             participant_count = ConversationParticipant.query.filter_by(
                 conversation_id=conversation_id
             ).count()
@@ -631,12 +650,10 @@ class ChatDatabase:
                 logging.error(f"Cannot add user: conversation {conversation_id} already has maximum participants (16)")
                 return False
             
-            # If it's a direct chat, convert to group chat
             if not conv.is_group_chat and participant_count == 2:
                 conv.is_group_chat = True
                 logging.info(f"Converting conversation {conversation_id} from direct to group chat")
             
-            # Add user to conversation
             from utils import get_utc_timestamp
             timestamp = get_utc_timestamp()
             
@@ -659,29 +676,28 @@ class ChatDatabase:
         """
         Remove a user from an existing conversation.
         
-        :param conversation_id: The ID of the conversation.
-        :param username: The username to remove.
-        :return: True if successful, False otherwise.
+        Args:
+            conversation_id: The ID of the conversation
+            username: The username to remove
+
+        Returns:
+            True if successful, False otherwise
         """
         try:
-            # Check if user exists
             user = User.query.filter_by(username=username).first()
             if not user:
                 logging.error(f"User {username} is not registered!")
                 return False
             
-            # Check if conversation exists
             conv = Conversation.query.get(conversation_id)
             if not conv:
                 logging.error(f"Conversation {conversation_id} does not exist!")
                 return False
             
-            # Check if it's a group chat (can't remove from direct chat)
             if not conv.is_group_chat:
                 logging.error(f"Cannot remove user from direct chat {conversation_id}")
                 return False
             
-            # Check if user is in the conversation
             participant = ConversationParticipant.query.filter_by(
                 conversation_id=conversation_id,
                 user_id=user.id
@@ -691,7 +707,6 @@ class ChatDatabase:
                 logging.warning(f"User {username} is not in conversation {conversation_id}!")
                 return False
             
-            # Check if removing would leave less than 3 members (minimum for group)
             participant_count = ConversationParticipant.query.filter_by(
                 conversation_id=conversation_id
             ).count()
@@ -700,7 +715,6 @@ class ChatDatabase:
                 logging.error(f"Cannot remove user: conversation {conversation_id} would have less than 3 members")
                 return False
             
-            # Remove the participant
             db.session.delete(participant)
             db.session.commit()
             
@@ -711,75 +725,35 @@ class ChatDatabase:
             db.session.rollback()
             return False
 
-    def appendMessage(self, conversation_id: int, sender_username: str, message: str, message_counter: Optional[int] = None) -> bool:
+    def updateChatName(self, conversation_id: int, name: str) -> bool:
         """
-        Append a new message to a conversation.
+        Update the name of a group chat.
         
-        :param conversation_id: The ID of the conversation.
-        :param sender_username: The username of the sender.
-        :param message: The message to append (should be encrypted).
-        :return: True on success, False on failure.
+        Args:
+            conversation_id: The ID of the conversation
+            name: The new name for the chat
+
+        Returns:
+            True if successful, False otherwise
         """
-        if not message:
-            logging.error("Empty message provided.")
-            return False
-        
         try:
-            # Get sender
-            sender = User.query.filter_by(username=sender_username).first()
-            if not sender:
-                logging.error(f"Sender {sender_username} not found!")
-                return False
-            
-            # Verify conversation exists and user is a participant
-            participant = ConversationParticipant.query.filter_by(
-                conversation_id=conversation_id,
-                user_id=sender.id
-            ).first()
-            
-            if not participant:
-                logging.error(f"User {sender_username} is not a participant in conversation {conversation_id}")
-                return False
-            
-            from utils import get_utc_timestamp
-            timestamp = get_utc_timestamp()
-            
-            # Get message counter if not provided
-            if message_counter is None:
-                message_counter = self.getNextMessageCounter(conversation_id)
-            
-            msg = Message(
-                conversation_id=conversation_id,
-                sender_id=sender.id,
-                message=message,
-                timestamp=timestamp,
-                message_counter=message_counter
-            )
-            db.session.add(msg)
-            
-            # Update last_message_at for the conversation
             conv = Conversation.query.get(conversation_id)
-            conv.last_message_at = timestamp
             
+            if not conv:
+                logging.error(f"Conversation {conversation_id} not found")
+                return False
+            
+            if not conv.is_group_chat:
+                logging.error(f"Cannot rename direct chat {conversation_id}")
+                return False
+            
+            conv.name = name
             db.session.commit()
-            logging.debug(f"Message appended to conversation {conversation_id} successfully.")
+            
+            logging.debug(f"Updated name for conversation {conversation_id} to '{name}'")
             return True
         except Exception as e:
-            logging.error(f"Error appending message to conversation {conversation_id}: {e}")
-            db.session.rollback()
-            return False
-
-    def updateUserTimezone(self, username: str, timezone: str) -> bool:
-        """Update user's timezone."""
-        try:
-            user = User.query.filter_by(username=username).first()
-            if user:
-                user.timezone = timezone
-                db.session.commit()
-                return True
-            return False
-        except Exception as e:
-            logging.error(f"Error updating timezone for {username}: {e}")
+            logging.error(f"Error updating chat name: {e}")
             db.session.rollback()
             return False
 
@@ -787,8 +761,11 @@ class ChatDatabase:
         """
         Get all participants in a conversation.
         
-        :param conversation_id: The ID of the conversation.
-        :return: List of participant dictionaries with user info.
+        Args:
+            conversation_id: The ID of the conversation
+
+        Returns:
+            List of participant dictionaries with user info
         """
         try:
             participants = []
@@ -808,43 +785,16 @@ class ChatDatabase:
             logging.error(f"Error getting participants for conversation {conversation_id}: {e}")
             return None
 
-    def updateChatName(self, conversation_id: int, name: str) -> bool:
-        """
-        Update the name of a group chat.
-        
-        :param conversation_id: The ID of the conversation.
-        :param name: The new name for the chat.
-        :return: True if successful, False otherwise.
-        """
-        try:
-            conv = Conversation.query.get(conversation_id)
-            
-            if not conv:
-                logging.error(f"Conversation {conversation_id} not found")
-                return False
-            
-            if not conv.is_group_chat:
-                logging.error(f"Cannot rename direct chat {conversation_id}")
-                return False
-            
-            # Update the name
-            conv.name = name
-            db.session.commit()
-            
-            logging.debug(f"Updated name for conversation {conversation_id} to '{name}'")
-            return True
-        except Exception as e:
-            logging.error(f"Error updating chat name: {e}")
-            db.session.rollback()
-            return False
-
     def getDirectChatId(self, username1: str, username2: str) -> Optional[int]:
         """
         Get the ID of a direct chat between two users.
         
-        :param username1: First username.
-        :param username2: Second username.
-        :return: The conversation ID if found, None otherwise.
+        Args:
+            username1: First username
+            username2: Second username
+
+        Returns:
+            Conversation ID if found, None otherwise
         """
         try:
             user1 = User.query.filter_by(username=username1).first()
@@ -855,7 +805,6 @@ class ChatDatabase:
             
             user_ids = [user1.id, user2.id]
             
-            # Find direct conversation between these two users
             conv = db.session.query(Conversation).join(
                 ConversationParticipant,
                 Conversation.id == ConversationParticipant.conversation_id
@@ -867,7 +816,6 @@ class ChatDatabase:
             ).first()
             
             if conv:
-                # Verify it only has these two users
                 participant_count = ConversationParticipant.query.filter_by(
                     conversation_id=conv.id
                 ).count()
@@ -879,3 +827,65 @@ class ChatDatabase:
         except Exception as e:
             logging.error(f"Error getting direct chat ID between {username1} and {username2}: {e}")
             return None
+
+    # ========================================================================
+    # MESSAGE MANAGEMENT
+    # ========================================================================
+
+    def appendMessage(self, conversation_id: int, sender_username: str, message: str, message_counter: Optional[int] = None) -> bool:
+        """
+        Append a new message to a conversation.
+        
+        Args:
+            conversation_id: The ID of the conversation
+            sender_username: The username of the sender
+            message: The message to append (should be encrypted)
+            message_counter: Optional message counter for E2E encryption
+
+        Returns:
+            True on success, False on failure
+        """
+        if not message:
+            logging.error("Empty message provided.")
+            return False
+        
+        try:
+            sender = User.query.filter_by(username=sender_username).first()
+            if not sender:
+                logging.error(f"Sender {sender_username} not found!")
+                return False
+            
+            participant = ConversationParticipant.query.filter_by(
+                conversation_id=conversation_id,
+                user_id=sender.id
+            ).first()
+            
+            if not participant:
+                logging.error(f"User {sender_username} is not a participant in conversation {conversation_id}")
+                return False
+            
+            from utils import get_utc_timestamp
+            timestamp = get_utc_timestamp()
+            
+            if message_counter is None:
+                message_counter = self.getNextMessageCounter(conversation_id)
+            
+            msg = Message(
+                conversation_id=conversation_id,
+                sender_id=sender.id,
+                message=message,
+                timestamp=timestamp,
+                message_counter=message_counter
+            )
+            db.session.add(msg)
+            
+            conv = Conversation.query.get(conversation_id)
+            conv.last_message_at = timestamp
+            
+            db.session.commit()
+            logging.debug(f"Message appended to conversation {conversation_id} successfully.")
+            return True
+        except Exception as e:
+            logging.error(f"Error appending message to conversation {conversation_id}: {e}")
+            db.session.rollback()
+            return False
