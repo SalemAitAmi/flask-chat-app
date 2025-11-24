@@ -48,7 +48,8 @@ export class DirectChatCrypto {
     validatePassphraseWithPublicKey(passphrase, salt, publicKeyBundle) {
         try {
             const keyPair = deriveKeyPairFromPassphrase(passphrase, salt);
-            const derivedBundle = createPublicKeyBundle(keyPair);
+            // Don't include pre-keys for validation
+            const derivedBundle = createPublicKeyBundle(keyPair, null, false);
             const derivedPublicKey = derivedBundle.identity_key;
             const providedPublicKeyBytes = publicKeyBundle.identity_key;
             

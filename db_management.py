@@ -114,6 +114,46 @@ class Message(db.Model):
             'timestamp': self.timestamp,
             'counter': self.message_counter
         }
+        
+class SignedPreKey(db.Model):
+    """Model for signed pre-keys."""
+    __tablename__ = 'signed_prekeys'
+    
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user_table.id'), nullable=False)
+    key_id = db.Column(db.Integer, nullable=False)
+    public_key = db.Column(db.Text, nullable=False)
+    signature = db.Column(db.Text, nullable=False)
+    timestamp = db.Column(db.BigInteger, nullable=False)
+    created_at = db.Column(db.Integer, default=lambda: int(datetime.now().timestamp()))
+    
+    user = db.relationship('User', backref='signed_prekeys')
+    
+    __table_args__ = (
+        db.Index('idx_signed_prekey_user', 'user_id'),
+        db.UniqueConstraint('user_id', 'key_id', name='unique_user_signed_key'),
+    )
+
+
+class OneTimePreKey(db.Model):
+    """Model for one-time pre-keys."""
+    __tablename__ = 'onetime_prekeys'
+    
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user_table.id'), nullable=False)
+    key_id = db.Column(db.Integer, nullable=False)
+    public_key = db.Column(db.Text, nullable=False)
+    used = db.Column(db.Boolean, default=False, nullable=False)
+    used_at = db.Column(db.Integer)
+    created_at = db.Column(db.Integer, default=lambda: int(datetime.now().timestamp()))
+    
+    user = db.relationship('User', backref='onetime_prekeys')
+    
+    __table_args__ = (
+        db.Index('idx_onetime_prekey_user', 'user_id'),
+        db.Index('idx_onetime_prekey_used', 'used'),
+        db.UniqueConstraint('user_id', 'key_id', name='unique_user_onetime_key'),
+    )
 
 
 # ============================================================================
@@ -143,10 +183,10 @@ class ChatDatabase:
             logging.info("Database tables created successfully.")
         except Exception as e:
             logging.error(f"Error creating tables: {e}")
-            
+    
     def createIndexes(self):
-        """Create database indexes for performance optimization."""
-        logging.info("Database indexes created successfully.")
+        """Create database indexes (handled by SQLAlchemy model definitions)."""
+        logging.info("Indexes are created via SQLAlchemy model definitions.")
 
     # ========================================================================
     # HELPER METHODS
@@ -341,7 +381,9 @@ class ChatDatabase:
 
     def setUserPublicKeyBundle(self, username: str, public_key_bundle_json: str, passphrase_salt: bytes) -> bool:
         """
-        Store a user's public key bundle and passphrase salt.
+        Store a user's public key bundle.
+        Handles partial bundles (identity key only) for non-blocking registration.
+        Pre-keys can be added later via updateSignedPreKey and addOneTimePreKeys.
 
         Args:
             username: The username
@@ -352,39 +394,337 @@ class ChatDatabase:
             True if successful, False otherwise
         """
         try:
+            import json
+            
             user = User.query.filter_by(username=username).first()
             if not user:
                 logging.error(f"User {username} not found when setting public key bundle")
                 return False
             
-            user.public_key_bundle = public_key_bundle_json
+            # Parse the bundle
+            bundle = json.loads(public_key_bundle_json)
+            
+            # Validate identity key is present (minimum requirement)
+            if not bundle.get('identity_key'):
+                logging.error(f"Identity key missing in bundle for {username}")
+                return False
+            
+            # Store the base bundle with just identity key
+            # Pre-keys will be fetched dynamically from their tables
+            base_bundle = {
+                'identity_key': bundle['identity_key']
+            }
+            user.public_key_bundle = json.dumps(base_bundle)
             user.passphrase_salt = passphrase_salt
+            
+            # Store signed pre-key if present and valid
+            signed_pre_key = bundle.get('signed_pre_key')
+            if signed_pre_key and isinstance(signed_pre_key, dict):
+                #  Validate required fields
+                required_fields = ['key_id', 'public_key', 'signature', 'timestamp']
+                if all(field in signed_pre_key for field in required_fields):
+                    signed_key = SignedPreKey(
+                        user_id=user.id,
+                        key_id=signed_pre_key['key_id'],
+                        public_key=signed_pre_key['public_key'],
+                        signature=signed_pre_key['signature'],
+                        timestamp=signed_pre_key['timestamp']
+                    )
+                    db.session.add(signed_key)
+                    logging.debug(f"Added signed pre-key for {username}")
+                else:
+                    logging.warning(f"Invalid signed pre-key format for {username}, skipping")
+            
+            # Store one-time pre-keys if present and valid
+            one_time_pre_keys = bundle.get('one_time_pre_keys')
+            if one_time_pre_keys and isinstance(one_time_pre_keys, list) and len(one_time_pre_keys) > 0:
+                added_count = 0
+                for otpk in one_time_pre_keys:
+                    if isinstance(otpk, dict) and 'key_id' in otpk and 'public_key' in otpk:
+                        onetime_key = OneTimePreKey(
+                            user_id=user.id,
+                            key_id=otpk['key_id'],
+                            public_key=otpk['public_key']
+                        )
+                        db.session.add(onetime_key)
+                        added_count += 1
+                if added_count > 0:
+                    logging.debug(f"Added {added_count} one-time pre-keys for {username}")
+            
             db.session.commit()
-            logging.debug(f"Public key bundle set for user {username}")
+            logging.info(f"Public key bundle set for user {username} (pre-keys: {signed_pre_key is not None}, {len(one_time_pre_keys) if one_time_pre_keys else 0} OTPs)")
             return True
+            
         except Exception as e:
             logging.error(f"Error setting public key bundle for {username}: {e}")
             db.session.rollback()
             return False
-    
+
     def getUserPublicKeyBundle(self, username: str) -> Optional[str]:
         """
-        Get a user's public key bundle JSON.
+        Get a user's complete public key bundle including pre-keys.
+        Assembles the bundle dynamically from the user record and pre-key tables.
 
         Args:
             username: The username
 
         Returns:
-            JSON serialized public key bundle, or None if not found
+            JSON serialized public key bundle with pre-keys, or None if not found
         """
         try:
+            import json
+            
             user = User.query.filter_by(username=username).first()
-            if user and user.public_key_bundle:
-                return user.public_key_bundle
-            return None
+            if not user or not user.public_key_bundle:
+                return None
+            
+            # Start with the base bundle (identity key)
+            bundle = json.loads(user.public_key_bundle)
+            
+            # Add current signed pre-key (most recent one)
+            signed_key = SignedPreKey.query.filter_by(
+                user_id=user.id
+            ).order_by(SignedPreKey.key_id.desc()).first()
+            
+            if signed_key:
+                bundle['signed_pre_key'] = {
+                    'key_id': signed_key.key_id,
+                    'public_key': signed_key.public_key,
+                    'signature': signed_key.signature,
+                    'timestamp': signed_key.timestamp
+                }
+            else:
+                bundle['signed_pre_key'] = None
+            
+            # Add available one-time pre-keys (unused ones, limit to 10 for key exchange)
+            onetime_keys = OneTimePreKey.query.filter_by(
+                user_id=user.id,
+                used=False
+            ).order_by(OneTimePreKey.key_id).limit(10).all()
+            
+            if onetime_keys:
+                bundle['one_time_pre_keys'] = [
+                    {
+                        'key_id': k.key_id,
+                        'public_key': k.public_key
+                    } for k in onetime_keys
+                ]
+            else:
+                bundle['one_time_pre_keys'] = []
+            
+            return json.dumps(bundle)
+            
         except Exception as e:
             logging.error(f"Error getting public key bundle for {username}: {e}")
             return None
+        
+    def getPreKeyStatus(self, username: str) -> Optional[Dict]:
+        """
+        Get pre-key status for a user.
+        Returns sensible defaults when no pre-keys exist yet.
+
+        Args:
+            username: The username
+
+        Returns:
+            Dictionary with pre-key status or None if user not found
+        """
+        try:
+            user = User.query.filter_by(username=username).first()
+            if not user:
+                return None
+            
+            # Get current signed pre-key (most recent)
+            signed_key = SignedPreKey.query.filter_by(
+                user_id=user.id
+            ).order_by(SignedPreKey.key_id.desc()).first()
+            
+            # Count unused one-time pre-keys
+            unused_count = OneTimePreKey.query.filter_by(
+                user_id=user.id,
+                used=False
+            ).count()
+            
+            # Get the maximum key ID to determine next ID
+            max_key = OneTimePreKey.query.filter_by(
+                user_id=user.id
+            ).order_by(OneTimePreKey.key_id.desc()).first()
+            
+            # Determine next key ID (start at 1 if no keys exist)
+            next_key_id = (max_key.key_id + 1) if max_key else 1
+            
+            return {
+                'signed_prekey_id': signed_key.key_id if signed_key else None,
+                'signed_prekey_timestamp': signed_key.timestamp if signed_key else None,
+                'onetime_prekeys_count': unused_count,
+                'next_onetime_key_id': next_key_id
+            }
+            
+        except Exception as e:
+            logging.error(f"Error getting pre-key status for {username}: {e}")
+            return None
+
+    def updateSignedPreKey(self, username: str, signed_pre_key: Dict) -> bool:
+        """
+        Update user's signed pre-key.
+        Adds a new signed pre-key and optionally cleans up old ones.
+
+        Args:
+            username: The username
+            signed_pre_key: New signed pre-key data with key_id, public_key, signature, timestamp
+
+        Returns:
+            True if successful, False otherwise
+        """
+        try:
+            user = User.query.filter_by(username=username).first()
+            if not user:
+                logging.error(f"User {username} not found for updateSignedPreKey")
+                return False
+            
+            # Validate required fields
+            required_fields = ['key_id', 'public_key', 'signature', 'timestamp']
+            for field in required_fields:
+                if field not in signed_pre_key:
+                    logging.error(f"Missing field {field} in signed pre-key for {username}")
+                    return False
+            
+            # Check if this key_id already exists for this user
+            existing = SignedPreKey.query.filter_by(
+                user_id=user.id,
+                key_id=signed_pre_key['key_id']
+            ).first()
+            
+            if existing:
+                # Update existing key
+                existing.public_key = signed_pre_key['public_key']
+                existing.signature = signed_pre_key['signature']
+                existing.timestamp = signed_pre_key['timestamp']
+                existing.created_at = int(datetime.now().timestamp())
+                logging.debug(f"Updated existing signed pre-key {signed_pre_key['key_id']} for {username}")
+            else:
+                # Add new signed pre-key
+                new_key = SignedPreKey(
+                    user_id=user.id,
+                    key_id=signed_pre_key['key_id'],
+                    public_key=signed_pre_key['public_key'],
+                    signature=signed_pre_key['signature'],
+                    timestamp=signed_pre_key['timestamp']
+                )
+                db.session.add(new_key)
+                logging.debug(f"Added new signed pre-key {signed_pre_key['key_id']} for {username}")
+            
+            # Clean up very old signed pre-keys (keep last 3)
+            all_signed_keys = SignedPreKey.query.filter_by(
+                user_id=user.id
+            ).order_by(SignedPreKey.key_id.desc()).all()
+            
+            if len(all_signed_keys) > 3:
+                for old_key in all_signed_keys[3:]:
+                    db.session.delete(old_key)
+                    logging.debug(f"Removed old signed pre-key {old_key.key_id} for {username}")
+            
+            db.session.commit()
+            return True
+            
+        except Exception as e:
+            logging.error(f"Error updating signed pre-key for {username}: {e}")
+            db.session.rollback()
+            return False
+
+    def addOneTimePreKeys(self, username: str, one_time_pre_keys: List[Dict]) -> int:
+        """
+        Add one-time pre-keys for a user.
+        Skips keys that already exist.
+
+        Args:
+            username: The username
+            one_time_pre_keys: List of one-time pre-key data with key_id and public_key
+
+        Returns:
+            Number of keys added (0 on failure)
+        """
+        try:
+            user = User.query.filter_by(username=username).first()
+            if not user:
+                logging.error(f"User {username} not found for addOneTimePreKeys")
+                return 0
+            
+            added = 0
+            for key_data in one_time_pre_keys:
+                # Validate required fields
+                if not isinstance(key_data, dict):
+                    logging.warning(f"Invalid key data format for {username}, skipping")
+                    continue
+                    
+                if 'key_id' not in key_data or 'public_key' not in key_data:
+                    logging.warning(f"Missing key_id or public_key for {username}, skipping")
+                    continue
+                
+                # Check if key ID already exists for this user
+                existing = OneTimePreKey.query.filter_by(
+                    user_id=user.id,
+                    key_id=key_data['key_id']
+                ).first()
+                
+                if not existing:
+                    new_key = OneTimePreKey(
+                        user_id=user.id,
+                        key_id=key_data['key_id'],
+                        public_key=key_data['public_key']
+                    )
+                    db.session.add(new_key)
+                    added += 1
+                else:
+                    logging.debug(f"One-time pre-key {key_data['key_id']} already exists for {username}")
+            
+            if added > 0:
+                db.session.commit()
+                logging.info(f"Added {added} one-time pre-keys for {username}")
+            
+            return added
+            
+        except Exception as e:
+            logging.error(f"Error adding one-time pre-keys for {username}: {e}")
+            db.session.rollback()
+            return 0
+
+    def consumeOneTimePreKey(self, username: str, key_id: int) -> bool:
+        """
+        Mark a one-time pre-key as used.
+
+        Args:
+            username: The username
+            key_id: Key ID to mark as used
+
+        Returns:
+            True if successful, False otherwise
+        """
+        try:
+            user = User.query.filter_by(username=username).first()
+            if not user:
+                return False
+            
+            key = OneTimePreKey.query.filter_by(
+                user_id=user.id,
+                key_id=key_id,
+                used=False
+            ).first()
+            
+            if key:
+                key.used = True
+                key.used_at = int(datetime.now().timestamp())
+                db.session.commit()
+                logging.debug(f"Consumed one-time pre-key {key_id} for {username}")
+                return True
+            
+            logging.warning(f"One-time pre-key {key_id} not found or already used for {username}")
+            return False
+            
+        except Exception as e:
+            logging.error(f"Error consuming one-time pre-key for {username}: {e}")
+            db.session.rollback()
+            return False
     
     def getUserPassphraseSalt(self, username: str) -> Optional[bytes]:
         """

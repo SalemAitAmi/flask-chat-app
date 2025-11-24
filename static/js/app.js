@@ -13,7 +13,7 @@ import { initChatListPage } from './core/chat-list.js';
 import { initChatPage } from './core/chat.js';
 import { initNewChatForm } from './core/new-chat.js';
 import { initEditNameModal, initManageUsersModal } from './core/modals.js';
-import { runAllTests } from './test/test-runner.js';
+import { runAllTests, runPerformanceTests } from './test/test-runner.js';
 
 document.addEventListener('DOMContentLoaded', () => {
     initLoginForm();
@@ -29,6 +29,15 @@ document.addEventListener('DOMContentLoaded', () => {
         testButton.addEventListener('click', async (e) => {
             e.preventDefault();
             await runAllTests();
+        });
+    }
+    
+    // Add performance test button handler
+    const perfButton = document.getElementById('run-perf-tests-btn');
+    if (perfButton) {
+        perfButton.addEventListener('click', async (e) => {
+            e.preventDefault();
+            await runPerformanceTests();
         });
     }
 });

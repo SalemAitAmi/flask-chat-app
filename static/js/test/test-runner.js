@@ -5,10 +5,12 @@
 
 import { testUserRegistration, testUserLogin, testE2EKeyRetrieval } from './user-tests.js';
 import { testDirectChatEncryption, testPassphraseValidation, testMultipleMessageExchange } from './direct-chat-tests.js';
+import { testPreKeyGeneration, testSignedPreKeyVerification, testPreKeyStorage, testPublicKeyBundleWithPreKeys } from './prekey-tests.js';
+import { runAllPerformanceProfiles, displayPerformanceResults } from './performance-tests.js';
 import { displayTestResults } from '../core/modals.js';
 
 /**
- * Run all tests and display results.
+ * Run all correctness tests and display results.
  */
 export async function runAllTests() {
     console.log('=== Starting Test Suite ===\n');
@@ -19,7 +21,11 @@ export async function runAllTests() {
         testE2EKeyRetrieval,
         testDirectChatEncryption,
         testPassphraseValidation,
-        testMultipleMessageExchange
+        testMultipleMessageExchange,
+        testPreKeyGeneration,
+        testSignedPreKeyVerification,
+        testPreKeyStorage,
+        testPublicKeyBundleWithPreKeys
     ];
     
     const allResults = [];
@@ -32,4 +38,21 @@ export async function runAllTests() {
     }
     
     displayTestResults(allResults);
+}
+
+/**
+ * Run performance profiling tests and display results.
+ */
+export async function runPerformanceTests() {
+    console.log('=== Starting Performance Tests ===\n');
+    
+    const results = await runAllPerformanceProfiles();
+    
+    // Log summary to console
+    console.log('\nPerformance Summary:');
+    for (const r of results) {
+        console.log(`  ${r.name}: avg=${r.avgMs}ms, min=${r.minMs}ms, max=${r.maxMs}ms`);
+    }
+    
+    displayPerformanceResults(results);
 }

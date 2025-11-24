@@ -128,7 +128,10 @@ def register():
     Request JSON:
         - username (str): Desired username (min 3 chars)
         - password (str): Password (min 6 chars)
-        - public_key_bundle (dict): E2E public key bundle
+        - public_key_bundle (dict): E2E public key bundle containing:
+            - identity_key (str): Required - hex encoded identity public key
+            - signed_pre_key (dict|null): Optional - signed pre-key bundle
+            - one_time_pre_keys (list): Optional - list of one-time pre-keys
         - passphrase_salt (str): Base64 encoded salt for key derivation
     
     Returns JSON:
@@ -137,6 +140,9 @@ def register():
     
     Database: Creates entry in User table via addUser() and setUserPublicKeyBundle()
     Side effects: Stores E2E encryption data for the user
+    
+    Note: Pre-keys can be added later via /api/e2e/update_signed_prekey and 
+          /api/e2e/add_onetime_prekeys endpoints for non-blocking registration.
     """
     if request.method == 'POST':
         data = request.json
@@ -151,6 +157,10 @@ def register():
         if not public_key_bundle or not passphrase_salt:
             return jsonify({'status': 'BAD', 'message': 'E2E encryption data is required'}), 400
         
+        # Validate identity key is present (minimum requirement)
+        if not public_key_bundle.get('identity_key'):
+            return jsonify({'status': 'BAD', 'message': 'Identity key is required'}), 400
+        
         if len(username) < 3:
             return jsonify({'status': 'BAD', 'message': 'Username must be at least 3 characters long'}), 400
             
@@ -164,6 +174,7 @@ def register():
             public_key_bundle_json = json.dumps(public_key_bundle)
             
             if get_chatdb().addUser(username, password):
+                # Use the new method that handles partial bundles
                 if get_chatdb().setUserPublicKeyBundle(username, public_key_bundle_json, passphrase_salt_bytes):
                     logging.info(f"User {username} registered successfully with E2E encryption.")
                     return jsonify({'status': 'OK', 'message': 'Registration successful'})
@@ -207,6 +218,7 @@ def get_user_public_key(username):
     Returns JSON:
         - status: 'OK' on success, 'ERROR' on failure
         - public_key_bundle (dict): User's public key bundle
+        - prekeys_available (bool): Whether pre-keys are available for this user
     
     Database: Queries User table via getUserPublicKeyBundle()
     """
@@ -215,7 +227,16 @@ def get_user_public_key(username):
         if public_key_bundle_json:
             import json
             public_key_bundle = json.loads(public_key_bundle_json)
-            return jsonify({'status': 'OK', 'public_key_bundle': public_key_bundle})
+            
+            # Check if pre-keys are available
+            has_signed_prekey = public_key_bundle.get('signed_pre_key') is not None
+            has_onetime_prekeys = bool(public_key_bundle.get('one_time_pre_keys'))
+            
+            return jsonify({
+                'status': 'OK', 
+                'public_key_bundle': public_key_bundle,
+                'prekeys_available': has_signed_prekey and has_onetime_prekeys
+            })
         else:
             return jsonify({'status': 'ERROR', 'message': 'User public key not found'}), 404
     except Exception as e:
@@ -283,6 +304,188 @@ def get_user_passphrase_salt(username):
             return jsonify({'status': 'ERROR', 'message': 'Passphrase salt not found'}), 404
     except Exception as e:
         logging.error(f"Error getting passphrase salt for {username}: {e}")
+        return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
+    
+@app.route('/api/e2e/prekey_status/<username>', methods=['GET'])
+@login_required
+def get_prekey_status(username):
+    """
+    Get pre-key status for a user.
+    
+    Path params:
+        - username (str): Username to check (must match current user)
+    
+    Returns JSON:
+        - status: 'OK' on success
+        - signed_prekey_id: Current signed pre-key ID (null if none)
+        - signed_prekey_timestamp: Timestamp of current signed pre-key (0 if none)
+        - onetime_prekeys_count: Number of unused one-time pre-keys
+        - next_onetime_key_id: Next available one-time key ID
+        - needs_prekeys: Boolean indicating if pre-keys need to be generated
+    
+    Database: Queries pre-key tables
+    Access control: Only allows users to check their own status
+    """
+    try:
+        if username != session['username']:
+            return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
+        
+        status = get_chatdb().getPreKeyStatus(username)
+        if status:
+            # Determine if pre-keys need to be generated/replenished
+            needs_signed = status['signed_prekey_id'] is None
+            needs_onetime = status['onetime_prekeys_count'] <= 5  # Threshold
+            
+            return jsonify({
+                'status': 'OK',
+                'signed_prekey_id': status['signed_prekey_id'],
+                'signed_prekey_timestamp': status['signed_prekey_timestamp'] or 0,
+                'onetime_prekeys_count': status['onetime_prekeys_count'],
+                'next_onetime_key_id': status['next_onetime_key_id'],
+                'needs_prekeys': needs_signed or needs_onetime
+            })
+        else:
+            # No pre-key status found - user needs to generate pre-keys
+            return jsonify({
+                'status': 'OK',
+                'signed_prekey_id': None,
+                'signed_prekey_timestamp': 0,
+                'onetime_prekeys_count': 0,
+                'next_onetime_key_id': 1,
+                'needs_prekeys': True
+            })
+    except Exception as e:
+        logging.error(f"Error getting pre-key status for {username}: {e}")
+        return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
+
+
+@app.route('/api/e2e/update_signed_prekey', methods=['POST'])
+@login_required
+def update_signed_prekey():
+    """
+    Update user's signed pre-key.
+    Also updates the public key bundle to include the signed pre-key.
+    
+    Request JSON:
+        - username (str): Username (must match current user)
+        - signed_pre_key (dict): New signed pre-key bundle containing:
+            - key_id (int): Key identifier
+            - public_key (str): Hex encoded public key
+            - signature (str): Hex encoded signature
+            - timestamp (int): Generation timestamp
+    
+    Returns JSON:
+        - status: 'OK' on success
+    
+    Database: Updates signed pre-key in database and public key bundle
+    Access control: Only allows users to update their own keys
+    """
+    try:
+        data = request.json
+        username = data.get('username')
+        signed_pre_key = data.get('signed_pre_key')
+        
+        if username != session['username']:
+            return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
+        
+        if not signed_pre_key:
+            return jsonify({'status': 'BAD', 'message': 'Signed pre-key required'}), 400
+        
+        # Validate signed pre-key structure
+        required_fields = ['key_id', 'public_key', 'signature', 'timestamp']
+        for field in required_fields:
+            if field not in signed_pre_key:
+                return jsonify({'status': 'BAD', 'message': f'Missing field: {field}'}), 400
+        
+        success = get_chatdb().updateSignedPreKey(username, signed_pre_key)
+        if success:
+            logging.info(f"Updated signed pre-key for {username}")
+            return jsonify({'status': 'OK'})
+        else:
+            return jsonify({'status': 'ERROR', 'message': 'Failed to update signed pre-key'}), 500
+    except Exception as e:
+        logging.error(f"Error updating signed pre-key: {e}")
+        return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
+
+
+@app.route('/api/e2e/add_onetime_prekeys', methods=['POST'])
+@login_required
+def add_onetime_prekeys():
+    """
+    Add one-time pre-keys for a user.
+    Also updates the public key bundle to include the new pre-keys.
+    
+    Request JSON:
+        - username (str): Username (must match current user)
+        - one_time_pre_keys (list): List of one-time pre-key bundles, each containing:
+            - key_id (int): Key identifier
+            - public_key (str): Hex encoded public key
+    
+    Returns JSON:
+        - status: 'OK' on success
+        - added_count: Number of keys added
+    
+    Database: Adds one-time pre-keys to database and updates public key bundle
+    Access control: Only allows users to add their own keys
+    """
+    try:
+        data = request.json
+        username = data.get('username')
+        one_time_pre_keys = data.get('one_time_pre_keys', [])
+        
+        if username != session['username']:
+            return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
+        
+        if not one_time_pre_keys:
+            return jsonify({'status': 'BAD', 'message': 'No pre-keys provided'}), 400
+        
+        # Validate pre-key structure
+        for i, key in enumerate(one_time_pre_keys):
+            if 'key_id' not in key or 'public_key' not in key:
+                return jsonify({'status': 'BAD', 'message': f'Invalid pre-key at index {i}'}), 400
+        
+        added_count = get_chatdb().addOneTimePreKeys(username, one_time_pre_keys)
+        if added_count > 0:
+            logging.info(f"Added {added_count} one-time pre-keys for {username}")
+            return jsonify({'status': 'OK', 'added_count': added_count})
+        else:
+            return jsonify({'status': 'ERROR', 'message': 'Failed to add pre-keys'}), 500
+    except Exception as e:
+        logging.error(f"Error adding one-time pre-keys: {e}")
+        return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
+
+
+@app.route('/api/e2e/consume_onetime_prekey/<username>', methods=['POST'])
+@login_required
+def consume_onetime_prekey(username):
+    """
+    Consume (mark as used) a one-time pre-key.
+    
+    Path params:
+        - username (str): Owner of the pre-key
+    
+    Request JSON:
+        - key_id (int): ID of the key to consume
+    
+    Returns JSON:
+        - status: 'OK' on success
+    
+    Database: Marks one-time pre-key as used
+    """
+    try:
+        data = request.json
+        key_id = data.get('key_id')
+        
+        if not key_id:
+            return jsonify({'status': 'BAD', 'message': 'Key ID required'}), 400
+        
+        success = get_chatdb().consumeOneTimePreKey(username, key_id)
+        if success:
+            return jsonify({'status': 'OK'})
+        else:
+            return jsonify({'status': 'ERROR', 'message': 'Failed to consume pre-key'}), 404
+    except Exception as e:
+        logging.error(f"Error consuming one-time pre-key: {e}")
         return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
 
 
