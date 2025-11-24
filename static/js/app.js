@@ -40,4 +40,13 @@ document.addEventListener('DOMContentLoaded', () => {
             await runPerformanceTests();
         });
     }
+
+    const tbgdhButton = document.getElementById('run-tbgdh-tests-btn');
+    if (tbgdhButton) {
+        tbgdhButton.addEventListener('click', async (e) => {
+            e.preventDefault();
+            const { runTBGDHTests } = await import('./test/test-runner.js');
+            await runTBGDHTests();
+        });
+    }
 });

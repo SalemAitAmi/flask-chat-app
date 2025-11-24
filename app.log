@@ -1,0 +1,4 @@
+2025-11-24 02:06:10,440 - root - INFO - Logging configured.
+2025-11-24 02:06:10,447 - werkzeug - WARNING -  * Debugger is active!
+2025-11-24 02:06:10,451 - werkzeug - INFO -  * Debugger PIN: 252-554-532
+2025-11-24 02:06:15,890 - root - ERROR - 404 error: 404 Not Found: The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.
