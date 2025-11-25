@@ -490,6 +490,100 @@ def consume_onetime_prekey(username):
 
 
 # ============================================================================
+# GROUP ENCRYPTION API ROUTES
+# ============================================================================
+
+@app.route('/api/group/tree_state', methods=['POST'])
+@login_required
+def save_group_tree_state():
+    """
+    Save group tree state for TBGDH encryption.
+    
+    Request JSON:
+        - chat_id (int): Chat ID
+        - tree_state (dict): Serialized TBGDH tree state
+    
+    Returns JSON:
+        - status: 'OK' on success
+    
+    Database: Stores tree state in GroupTreeState table
+    WebSocket: Broadcasts tree update to other group members
+    """
+    try:
+        data = request.json
+        chat_id = data.get('chat_id')
+        tree_state = data.get('tree_state')
+        
+        if not chat_id or not tree_state:
+            return jsonify({'status': 'BAD', 'message': 'Missing required fields'}), 400
+        
+        # Verify user is in the chat
+        user_chats = get_chatdb().getUserChats(session['username'])
+        if chat_id not in user_chats:
+            return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
+        
+        import json
+        tree_state_json = json.dumps(tree_state)
+        
+        success = get_chatdb().saveGroupTreeState(chat_id, tree_state_json, session['username'])
+        
+        if success:
+            # Broadcast tree update to other participants
+            socketio.emit(
+                'group_tree_update',
+                {
+                    'chat_id': chat_id,
+                    'tree_state': tree_state,
+                    'updated_by': session['username']
+                },
+                room=f'chat_{chat_id}',
+                include_self=False
+            )
+            return jsonify({'status': 'OK'})
+        else:
+            return jsonify({'status': 'ERROR', 'message': 'Failed to save tree state'}), 500
+            
+    except Exception as e:
+        logging.error(f"Error saving group tree state: {e}")
+        return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
+
+
+@app.route('/api/group/tree_state/<int:chat_id>', methods=['GET'])
+@login_required
+def get_group_tree_state(chat_id):
+    """
+    Get group tree state for TBGDH encryption.
+    
+    Path params:
+        - chat_id (int): Chat ID
+    
+    Returns JSON:
+        - status: 'OK' on success
+        - tree_state: Serialized TBGDH tree state
+    
+    Database: Queries GroupTreeState table
+    """
+    try:
+        # Verify user is in the chat
+        user_chats = get_chatdb().getUserChats(session['username'])
+        if chat_id not in user_chats:
+            return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
+        
+        tree_state_json = get_chatdb().getGroupTreeState(chat_id)
+        
+        if tree_state_json:
+            import json
+            tree_state = json.loads(tree_state_json)
+            return jsonify({'status': 'OK', 'tree_state': tree_state})
+        else:
+            return jsonify({'status': 'OK', 'tree_state': None})
+            
+    except Exception as e:
+        logging.error(f"Error getting group tree state: {e}")
+        return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
+
+
+# ============================================================================
 # CHAT MANAGEMENT API ROUTES
 # ============================================================================
 

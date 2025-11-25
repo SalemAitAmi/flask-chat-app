@@ -4,11 +4,11 @@
  * @module crypto/prekey-worker
  */
 
-import { pbkdf2 } from 'https://esm.sh/@noble/hashes@1.3.0/pbkdf2';
-import { sha512 } from 'https://esm.sh/@noble/hashes@1.3.0/sha512';
-import { bytesToHex, randomBytes } from 'https://esm.sh/@noble/hashes@1.3.0/utils';
-import { x25519 } from 'https://esm.sh/@noble/curves@1.2.0/ed25519';
-import * as ed25519 from 'https://esm.sh/@noble/ed25519@2.0.0';
+import { pbkdf2 } from '@noble/hashes/pbkdf2';
+import { sha512 } from '@noble/hashes/sha512';
+import { randomBytes } from '@noble/hashes/utils';
+import { x25519 } from '@noble/curves/ed25519';
+import * as ed25519 from '@noble/ed25519';
 
 // Enable synchronous ed25519 methods
 ed25519.etc.sha512Sync = (...m) => sha512(ed25519.etc.concatBytes(...m));

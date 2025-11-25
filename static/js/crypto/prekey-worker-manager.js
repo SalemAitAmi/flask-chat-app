@@ -5,7 +5,7 @@
  * @module crypto/prekey-worker-manager
  */
 
-import { bytesToHex, hexToBytes, storePreKeysLocally, PREKEY_CONFIG } from './utils.js';
+import { bytesToHex, storePreKeysLocally, PREKEY_CONFIG } from './utils.js';
 
 // Worker log prefix for visual distinction (manager-side)
 const LOG_PREFIX = '🔑 [PreKeyManager]';

@@ -19,7 +19,7 @@ export function setupWebSocket(chatId) {
     appState.setSocket(socket);
     
     socket.on('connect', () => {
-        console.log('[DEBUG] WebSocket connected');
+        console.log('[WebSocket] Connected');
         socket.emit('join_chat', { chat_id: chatId });
     });
     
@@ -29,10 +29,80 @@ export function setupWebSocket(chatId) {
         }
     });
     
+    socket.on('group_tree_update', async (data) => {
+        if (data.chat_id === chatId) {
+            await handleTreeUpdate(data);
+        }
+    });
+    
+    socket.on('user_added', (data) => {
+        if (data.chat_id === chatId) {
+            console.log('[WebSocket] User added to chat:', data.username);
+            // Could refresh participant list or show notification
+        }
+    });
+    
+    socket.on('user_removed', (data) => {
+        if (data.chat_id === chatId) {
+            console.log('[WebSocket] User removed from chat:', data.username);
+            // Could refresh participant list or show notification
+        }
+    });
+    
     socket.on('disconnect', () => {
-        console.log('[DEBUG] WebSocket disconnected');
+        console.log('[WebSocket] Disconnected');
     });
 }
+
+/**
+ * Handle group tree update from server.
+ * @param {Object} data - Tree update data
+ */
+async function handleTreeUpdate(data) {
+    console.log('[WebSocket] Received tree update for chat:', data.chat_id);
+    
+    try {
+        const groupCrypto = cryptoManager.getGroupCrypto();
+        const myKeyPair = cryptoManager.getKeyPair();
+        const username = cryptoManager.getUsername();
+        
+        if (!myKeyPair || !username) {
+            console.error('[WebSocket] Cannot process tree update - crypto not initialized');
+            return;
+        }
+        
+        // Get stored pre-key private keys if needed
+        const myKeys = {
+            memberId: username,
+            identityPrivate: myKeyPair.privateKey
+        };
+        
+        // Check if we need signed/one-time pre-key private keys
+        if (data.tree_state?.tree?.proxyBranches?.[username]) {
+            const proxy = data.tree_state.tree.proxyBranches[username];
+            if (proxy.usedSignedPreKeyId) {
+                const signedPriv = cryptoUtils.getStoredPrivateKey('signed', proxy.usedSignedPreKeyId);
+                if (signedPriv) myKeys.signedPreKeyPrivate = signedPriv;
+            }
+            if (proxy.usedPreKeyId) {
+                const otpPriv = cryptoUtils.getStoredPrivateKey('oneTime', proxy.usedPreKeyId);
+                if (otpPriv) {
+                    myKeys.oneTimePreKeyPrivate = otpPriv;
+                    // Mark as used
+                    cryptoUtils.removeUsedOneTimeKey(proxy.usedPreKeyId);
+                }
+            }
+        }
+        
+        groupCrypto.processTreeUpdate(data.chat_id.toString(), data.tree_state, myKeys);
+        console.log('[WebSocket] Tree update processed successfully');
+        
+    } catch (error) {
+        console.error('[WebSocket] Error processing tree update:', error);
+    }
+}
+
+import * as cryptoUtils from '../crypto/utils.js';
 
 /**
  * Add new message to display.
@@ -53,11 +123,10 @@ export async function addMessageToDisplay(messageData) {
     
     if (messageData.encrypted_message) {
         try {
-            const directCrypto = cryptoManager.getDirectCrypto();
-            messageText = await directCrypto.decryptInboundMessage(currentChat.toString(), messageData.encrypted_message);
-            console.log('[DEBUG] Successfully decrypted incoming message');
+            messageText = cryptoManager.decryptMessage(currentChat, messageData.encrypted_message);
+            console.log('[WebSocket] Successfully decrypted incoming message');
         } catch (error) {
-            console.error('[DEBUG] Decryption error for incoming message:', error);
+            console.error('[WebSocket] Decryption error for incoming message:', error);
             messageText = '[Failed to decrypt]';
         }
     } else {
@@ -100,7 +169,7 @@ export async function addMessageToDisplay(messageData) {
         container.appendChild(dateDiv);
     }
 
-    const isGroupChat = window.chatData?.participants?.length > 2;
+    const isGroupChat = cryptoManager.isGroupChat(currentChat);
 
     const messageDiv = document.createElement('div');
     const isOwn = messageData.sender === currentUser;

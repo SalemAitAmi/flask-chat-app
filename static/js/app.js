@@ -4,7 +4,7 @@
  * @module app
  */
 
-import { x25519 } from 'https://esm.sh/@noble/curves@1.2.0/ed25519';
+import { x25519 } from '@noble/curves/ed25519';
 
 window.cryptoLibs = { x25519 };
 

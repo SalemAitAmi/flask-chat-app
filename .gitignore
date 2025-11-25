@@ -1,0 +1,16 @@
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Flask instance folder
+instance/
+
+# Node.js dependencies
+node_modules/
+
+# Webpack build output
+static/dist/
+
+# npm lockfile
+package-lock.json

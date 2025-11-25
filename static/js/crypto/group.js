@@ -102,9 +102,7 @@ export class GroupChatCrypto {
             throw new Error(`Group ${groupId} not initialized`);
         }
 
-        const counter = conv
-
-State.messageCounter++;
+        const counter = convState.messageCounter++;
         return this.manager.encryptGroupMessage(groupId, message, counter);
     }
 

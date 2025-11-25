@@ -282,6 +282,25 @@ export function initManageUsersModal() {
                     headerParticipants.textContent = `${window.chatData.participants.length} members`;
                 }
                 
+                // Update group encryption - remove member from tree
+                try {
+                    const groupCrypto = cryptoManager.getGroupCrypto();
+                    groupCrypto.removeMember(window.chatData.chatId.toString(), username);
+                    
+                    // Upload updated tree state
+                    const treeState = groupCrypto.getTreeState(window.chatData.chatId.toString());
+                    await fetch('/api/group/tree_state', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            chat_id: window.chatData.chatId,
+                            tree_state: treeState
+                        })
+                    });
+                } catch (cryptoError) {
+                    console.error('[ManageUsers] Error updating group encryption:', cryptoError);
+                }
+                
                 showMessage(`${username} removed from group`);
             } else {
                 showMessage('Error removing member: ' + data.message, true);
@@ -310,6 +329,15 @@ export function initManageUsersModal() {
         }
 
         try {
+            // First fetch the user's public key
+            const pkResponse = await fetch(`/api/e2e/public_key/${username}`);
+            const pkData = await pkResponse.json();
+            
+            if (pkData.status !== 'OK' || !pkData.public_key_bundle) {
+                showMessage('User not found or has no encryption keys', true);
+                return;
+            }
+            
             const response = await fetch('/api/add_user_to_chat', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -328,6 +356,35 @@ export function initManageUsersModal() {
                 const headerParticipants = document.getElementById('chat-header-participants');
                 if (headerParticipants) {
                     headerParticipants.textContent = `${window.chatData.participants.length} members`;
+                }
+                
+                // Update group encryption - add member to tree
+                try {
+                    const bundle = pkData.public_key_bundle;
+                    const publicKey = cryptoUtils.hexToBytes(bundle.identity_key);
+                    
+                    const groupCrypto = cryptoManager.getGroupCrypto();
+                    
+                    // Add member with pre-key bundle for proxy creation
+                    await groupCrypto.addMember(
+                        window.chatData.chatId.toString(),
+                        { id: username, publicKey: publicKey },
+                        bundle  // Pre-key bundle for offline member
+                    );
+                    
+                    // Upload updated tree state
+                    const treeState = groupCrypto.getTreeState(window.chatData.chatId.toString());
+                    await fetch('/api/group/tree_state', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            chat_id: window.chatData.chatId,
+                            tree_state: treeState
+                        })
+                    });
+                } catch (cryptoError) {
+                    console.error('[ManageUsers] Error updating group encryption:', cryptoError);
+                    // Don't fail the whole operation - server side add succeeded
                 }
                 
                 addMemberInput.value = '';

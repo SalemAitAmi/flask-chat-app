@@ -14,7 +14,8 @@ import {
     testGroupMessageEncryption,
     testTreeSerialization,
     testGroupChatCryptoIntegration,
-    testVersionSynchronization
+    testVersionSynchronization,
+    testSignedPreKeySignature
 } from './tbgdh-tests.js';
 import { runAllPerformanceProfiles, displayPerformanceResults } from './performance-tests.js';
 import { displayTestResults } from '../core/modals.js';
@@ -26,21 +27,21 @@ export async function runAllTests() {
     console.log('=== Starting Test Suite ===\n');
     
     const testSuites = [
-        // // User tests
-        // testUserRegistration,
-        // testUserLogin,
-        // testE2EKeyRetrieval,
+        // User tests
+        testUserRegistration,
+        testUserLogin,
+        testE2EKeyRetrieval,
         
-        // // Direct chat tests
-        // testDirectChatEncryption,
-        // testPassphraseValidation,
-        // testMultipleMessageExchange,
+        // Direct chat tests
+        testDirectChatEncryption,
+        testPassphraseValidation,
+        testMultipleMessageExchange,
         
-        // // Pre-key tests
-        // testPreKeyGeneration,
-        // testSignedPreKeyVerification,
-        // testPreKeyStorage,
-        // testPublicKeyBundleWithPreKeys,
+        // Pre-key tests
+        testPreKeyGeneration,
+        testSignedPreKeyVerification,
+        testPreKeyStorage,
+        testPublicKeyBundleWithPreKeys,
         
         // TBGDH group chat tests
         testTreeConstruction,
@@ -50,7 +51,8 @@ export async function runAllTests() {
         testGroupMessageEncryption,
         testTreeSerialization,
         testGroupChatCryptoIntegration,
-        testVersionSynchronization
+        testVersionSynchronization,
+        testSignedPreKeySignature
     ];
     
     const allResults = [];
@@ -84,6 +86,7 @@ export async function runTBGDHTests() {
     const testSuites = [
         testTreeConstruction,
         testDHKeyComputation,
+        testSignedPreKeySignature,  // Added signature test early to validate helper
         testProxyBranches,
         testMemberOperations,
         testGroupMessageEncryption,

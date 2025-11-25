@@ -134,7 +134,6 @@ class SignedPreKey(db.Model):
         db.UniqueConstraint('user_id', 'key_id', name='unique_user_signed_key'),
     )
 
-
 class OneTimePreKey(db.Model):
     """Model for one-time pre-keys."""
     __tablename__ = 'onetime_prekeys'
@@ -155,6 +154,22 @@ class OneTimePreKey(db.Model):
         db.UniqueConstraint('user_id', 'key_id', name='unique_user_onetime_key'),
     )
 
+class GroupTreeState(db.Model):
+    """Model for storing TBGDH group tree state."""
+    __tablename__ = 'group_tree_states'
+    
+    id = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    conversation_id = db.Column(db.Integer, db.ForeignKey('conversations.id'), nullable=False, unique=True)
+    tree_state = db.Column(db.Text, nullable=False)  # JSON serialized tree
+    version = db.Column(db.Integer, default=1)
+    updated_by = db.Column(db.String(256))
+    updated_at = db.Column(db.Integer, default=lambda: int(datetime.now().timestamp()))
+    
+    conversation = db.relationship('Conversation', backref='tree_state')
+    
+    __table_args__ = (
+        db.Index('idx_tree_state_conv', 'conversation_id'),
+    )
 
 # ============================================================================
 # DATABASE CLASS
@@ -809,6 +824,79 @@ class ChatDatabase:
         except Exception as e:
             logging.error(f"Error getting next message counter for conversation {conversation_id}: {e}")
             return 0
+        
+    def saveGroupTreeState(self, conversation_id: int, tree_state_json: str, updated_by: str) -> bool:
+        """
+        Save or update group tree state.
+        
+        Args:
+            conversation_id: The conversation ID
+            tree_state_json: JSON serialized tree state
+            updated_by: Username who updated the state
+            
+        Returns:
+            True if successful, False otherwise
+        """
+        try:
+            existing = GroupTreeState.query.filter_by(conversation_id=conversation_id).first()
+            
+            if existing:
+                existing.tree_state = tree_state_json
+                existing.version += 1
+                existing.updated_by = updated_by
+                existing.updated_at = int(datetime.now().timestamp())
+            else:
+                new_state = GroupTreeState(
+                    conversation_id=conversation_id,
+                    tree_state=tree_state_json,
+                    updated_by=updated_by
+                )
+                db.session.add(new_state)
+            
+            db.session.commit()
+            logging.debug(f"Saved tree state for conversation {conversation_id}")
+            return True
+            
+        except Exception as e:
+            logging.error(f"Error saving tree state for conversation {conversation_id}: {e}")
+            db.session.rollback()
+            return False
+
+    def getGroupTreeState(self, conversation_id: int) -> Optional[str]:
+        """
+        Get group tree state.
+        
+        Args:
+            conversation_id: The conversation ID
+            
+        Returns:
+            JSON serialized tree state or None if not found
+        """
+        try:
+            state = GroupTreeState.query.filter_by(conversation_id=conversation_id).first()
+            return state.tree_state if state else None
+        except Exception as e:
+            logging.error(f"Error getting tree state for conversation {conversation_id}: {e}")
+            return None
+
+    def deleteGroupTreeState(self, conversation_id: int) -> bool:
+        """
+        Delete group tree state.
+        
+        Args:
+            conversation_id: The conversation ID
+            
+        Returns:
+            True if successful, False otherwise
+        """
+        try:
+            GroupTreeState.query.filter_by(conversation_id=conversation_id).delete()
+            db.session.commit()
+            return True
+        except Exception as e:
+            logging.error(f"Error deleting tree state for conversation {conversation_id}: {e}")
+            db.session.rollback()
+            return False
 
     # ========================================================================
     # CONVERSATION MANAGEMENT

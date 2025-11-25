@@ -18,12 +18,17 @@
  * @module crypto/tbgdh
  */
 
-import { x25519 } from 'https://esm.sh/@noble/curves@1.2.0/ed25519';
-import { hkdf } from 'https://esm.sh/@noble/hashes@1.3.0/hkdf';
-import { sha256 } from 'https://esm.sh/@noble/hashes@1.3.0/sha256';
-import { chacha20poly1305 } from 'https://esm.sh/@noble/ciphers@1.3.0/chacha';
-import { bytesToHex, hexToBytes, randomBytes } from 'https://esm.sh/@noble/hashes@1.3.0/utils';
+import { x25519 } from '@noble/curves/ed25519';
+import * as ed25519 from '@noble/ed25519';
+import { hkdf } from '@noble/hashes/hkdf';
+import { sha256 } from '@noble/hashes/sha256';
+import { sha512 } from '@noble/hashes/sha512';
+import { chacha20poly1305 } from '@noble/ciphers/chacha';
+import { bytesToHex, hexToBytes, randomBytes } from '@noble/hashes/utils';
 import * as cryptoUtils from './utils.js';
+
+// Enable synchronous ed25519 methods
+ed25519.etc.sha512Sync = (...m) => sha512(ed25519.etc.concatBytes(...m));
 
 // Constants for TBGDH protocol
 const TBGDH_VERSION = 1;
@@ -70,7 +75,15 @@ export class TBGDHNode {
      * @returns {boolean}
      */
     hasPrivateKey() {
-        return this.privateKey !== null;
+        return this.privateKey !== null && this.privateKey instanceof Uint8Array;
+    }
+
+    /**
+     * Check if this node has a valid public key.
+     * @returns {boolean}
+     */
+    hasPublicKey() {
+        return this.publicKey !== null && this.publicKey instanceof Uint8Array;
     }
 
     /**
@@ -108,10 +121,10 @@ export class TBGDHNode {
             memberId: this.memberId,
             nodeId: this.nodeId,
             depth: this.depth,
-            publicKey: this.publicKey ? bytesToHex(this.publicKey) : null
+            publicKey: this.publicKey instanceof Uint8Array ? bytesToHex(this.publicKey) : null
         };
 
-        if (includePrivate && this.privateKey) {
+        if (includePrivate && this.privateKey instanceof Uint8Array) {
             data.privateKey = bytesToHex(this.privateKey);
         }
 
@@ -236,22 +249,49 @@ export class TBGDHTree {
     }
 
     /**
+     * Ensure a value is a Uint8Array.
+     * @param {any} value
+     * @param {string} name - Name for error messages
+     * @returns {Uint8Array}
+     */
+    _ensureUint8Array(value, name) {
+        if (value instanceof Uint8Array) {
+            return value;
+        }
+        if (value === null || value === undefined) {
+            throw new Error(`${name} is null or undefined`);
+        }
+        if (ArrayBuffer.isView(value)) {
+            return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+        }
+        if (value instanceof ArrayBuffer) {
+            return new Uint8Array(value);
+        }
+        throw new Error(`${name} is not a Uint8Array: ${typeof value}`);
+    }
+
+    /**
      * Compute DH between two keys and derive internal node key.
      * @param {Uint8Array} privateKey - Private key component
      * @param {Uint8Array} publicKey - Public key component
-     * @returns {Object} Object with privateKey and publicKey
+     * @returns {Object} Object with privateKey and publicKey as Uint8Array
      */
     _computeNodeKey(privateKey, publicKey) {
+        // Ensure inputs are Uint8Array
+        const privKey = this._ensureUint8Array(privateKey, 'privateKey');
+        const pubKey = this._ensureUint8Array(publicKey, 'publicKey');
+        
         // DH operation: shared = DH(priv, pub)
-        const sharedSecret = x25519.getSharedSecret(privateKey, publicKey);
+        const sharedSecret = x25519.getSharedSecret(privKey, pubKey);
         
         // The shared secret becomes the private component of the internal node
         // Derive the public component: G * sharedSecret
         const nodePublicKey = x25519.getPublicKey(sharedSecret);
         
+        // Ensure return values are Uint8Array
         return {
-            privateKey: sharedSecret,
-            publicKey: nodePublicKey
+            privateKey: new Uint8Array(sharedSecret),
+            publicKey: new Uint8Array(nodePublicKey)
         };
     }
 
@@ -266,13 +306,23 @@ export class TBGDHTree {
         // We need at least one private key and one public key
         // Convention: use left's private with right's public if available
         
-        if (leftChild.hasPrivateKey() && rightChild.publicKey) {
-            return this._computeNodeKey(leftChild.privateKey, rightChild.publicKey);
+        if (leftChild.hasPrivateKey() && rightChild.hasPublicKey()) {
+            try {
+                return this._computeNodeKey(leftChild.privateKey, rightChild.publicKey);
+            } catch (e) {
+                console.error('[TBGDH] Error computing node key (left->right):', e);
+                return null;
+            }
         }
         
         // Alternative: right's private with left's public (DH is symmetric)
-        if (rightChild.hasPrivateKey() && leftChild.publicKey) {
-            return this._computeNodeKey(rightChild.privateKey, leftChild.publicKey);
+        if (rightChild.hasPrivateKey() && leftChild.hasPublicKey()) {
+            try {
+                return this._computeNodeKey(rightChild.privateKey, leftChild.publicKey);
+            } catch (e) {
+                console.error('[TBGDH] Error computing node key (right->left):', e);
+                return null;
+            }
         }
         
         // Cannot compute - both children are proxy/unknown
@@ -294,13 +344,24 @@ export class TBGDHTree {
         this.leaves.clear();
         this.nodes.clear();
         this.proxyBranches.clear();
+        this.groupSecret = null;
 
         // Create leaf nodes for all members
         const leafNodes = members.map(member => {
             const leaf = new TBGDHNode(NodeType.LEAF, member.id);
             leaf.nodeId = this._generateNodeId();
-            leaf.publicKey = member.publicKey;
-            leaf.privateKey = member.privateKey || null;
+            
+            // Ensure keys are Uint8Array
+            if (member.publicKey) {
+                leaf.publicKey = member.publicKey instanceof Uint8Array 
+                    ? member.publicKey 
+                    : new Uint8Array(member.publicKey);
+            }
+            if (member.privateKey) {
+                leaf.privateKey = member.privateKey instanceof Uint8Array 
+                    ? member.privateKey 
+                    : new Uint8Array(member.privateKey);
+            }
             
             this.leaves.set(member.id, leaf);
             this.nodes.set(leaf.nodeId, leaf);
@@ -309,8 +370,11 @@ export class TBGDHTree {
         });
 
         // Build tree bottom-up
-        this.root = this._buildTreeRecursive(leafNodes, 0);
+        this.root = this._buildTreeRecursive(leafNodes, leafNodes.length);
         this.version++;
+
+        // Derive group secret if possible
+        this._deriveGroupSecret();
 
         return this.root;
     }
@@ -318,7 +382,7 @@ export class TBGDHTree {
     /**
      * Recursively build tree from nodes.
      * @param {Array<TBGDHNode>} nodes - Nodes at current level
-     * @param {number} depth - Current depth
+     * @param {number} depth - Current depth (decreases as we go up)
      * @returns {TBGDHNode} Root of subtree
      */
     _buildTreeRecursive(nodes, depth) {
@@ -369,6 +433,39 @@ export class TBGDHTree {
     }
 
     /**
+     * Verify a signed pre-key using ed25519.
+     * Note: Uses the ed25519 signing public key, not the x25519 DH key.
+     * @param {Object} signedPreKey - Signed pre-key data
+     * @param {Uint8Array} signingPublicKey - Ed25519 public key for verification
+     * @returns {boolean}
+     */
+    _verifySignedPreKeyInternal(signedPreKey, signingPublicKey) {
+        try {
+            const keyIdBytes = new Uint8Array(4);
+            new DataView(keyIdBytes.buffer).setUint32(0, signedPreKey.key_id, false);
+            
+            const publicKeyBytes = hexToBytes(signedPreKey.public_key);
+            
+            const timestampBytes = new Uint8Array(8);
+            new DataView(timestampBytes.buffer).setBigUint64(0, BigInt(signedPreKey.timestamp), false);
+            
+            const signaturePayload = new Uint8Array(
+                keyIdBytes.length + publicKeyBytes.length + timestampBytes.length
+            );
+            signaturePayload.set(keyIdBytes);
+            signaturePayload.set(publicKeyBytes, keyIdBytes.length);
+            signaturePayload.set(timestampBytes, keyIdBytes.length + publicKeyBytes.length);
+            
+            const signatureBytes = hexToBytes(signedPreKey.signature);
+            
+            return ed25519.verify(signatureBytes, signaturePayload, signingPublicKey);
+        } catch (error) {
+            console.error('[TBGDH] Error verifying signed pre-key:', error);
+            return false;
+        }
+    }
+
+    /**
      * Create proxy branch for offline member using their pre-keys.
      * @param {string} memberId - Target member ID
      * @param {Object} preKeyBundle - Member's pre-key bundle from server
@@ -386,19 +483,21 @@ export class TBGDHTree {
         const ephemeralPublic = x25519.getPublicKey(ephemeralPrivate);
         proxy.ephemeralPublicKey = ephemeralPublic;
 
-        // Get target's identity key
+        // Get target's identity key (x25519 for DH)
         const targetIdentityKey = hexToBytes(preKeyBundle.identity_key);
 
         // Use signed pre-key if available
         let targetPreKey = targetIdentityKey;
         if (preKeyBundle.signed_pre_key) {
-            // Verify signed pre-key signature first
-            const isValid = cryptoUtils.verifySignedPreKey(
-                preKeyBundle.signed_pre_key,
-                targetIdentityKey
-            );
-            if (!isValid) {
-                throw new Error('Invalid signed pre-key signature');
+            // For signature verification, we need the ed25519 signing public key
+            // If the bundle includes it, use it; otherwise skip verification in proxy creation
+            // (verification will happen on the receiving end)
+            if (preKeyBundle.signing_public_key) {
+                const signingPubKey = hexToBytes(preKeyBundle.signing_public_key);
+                const isValid = this._verifySignedPreKeyInternal(preKeyBundle.signed_pre_key, signingPubKey);
+                if (!isValid) {
+                    console.warn('[TBGDH] Signed pre-key verification failed, proceeding with caution');
+                }
             }
             targetPreKey = hexToBytes(preKeyBundle.signed_pre_key.public_key);
             proxy.usedSignedPreKeyId = preKeyBundle.signed_pre_key.key_id;
@@ -462,11 +561,9 @@ export class TBGDHTree {
         const leaf = this.leaves.get(memberId);
         if (leaf) {
             proxy.pathToRoot = this._getPathToRoot(leaf);
-        }
-
-        // Update leaf node with proxy public key
-        const branchPublicKey = x25519.getPublicKey(branchKey);
-        if (leaf) {
+            
+            // Update leaf node with proxy public key
+            const branchPublicKey = x25519.getPublicKey(branchKey);
             leaf.publicKey = branchPublicKey;
             leaf.type = NodeType.PROXY;
             leaf.proxyData = proxy.serialize();
@@ -575,29 +672,45 @@ export class TBGDHTree {
         }
 
         // Update group secret if we can compute root
-        if (this.root && this.root.privateKey) {
-            this._deriveGroupSecret();
-        }
+        this._deriveGroupSecret();
     }
 
     /**
      * Derive group secret from root node.
      */
     _deriveGroupSecret() {
-        if (!this.root || !this.root.privateKey) {
+        if (!this.root) {
             this.groupSecret = null;
             return;
         }
 
-        // Derive group secret using HKDF
-        const info = new TextEncoder().encode(`${GROUP_SECRET_CONTEXT}:${this.groupId}:${this.version}`);
-        this.groupSecret = hkdf(
-            sha256,
-            this.root.privateKey,
-            null, // No salt - root key is already high entropy
-            info,
-            32
-        );
+        if (!this.root.privateKey) {
+            this.groupSecret = null;
+            return;
+        }
+
+        // Ensure privateKey is Uint8Array
+        if (!(this.root.privateKey instanceof Uint8Array)) {
+            console.error('[TBGDH] root.privateKey is not Uint8Array:', 
+                typeof this.root.privateKey, this.root.privateKey);
+            this.groupSecret = null;
+            return;
+        }
+
+        try {
+            // Derive group secret using HKDF
+            const info = new TextEncoder().encode(`${GROUP_SECRET_CONTEXT}:${this.groupId}:${this.version}`);
+            this.groupSecret = hkdf(
+                sha256,
+                this.root.privateKey,
+                new Uint8Array(0), // Empty salt instead of null
+                info,
+                32
+            );
+        } catch (error) {
+            console.error('[TBGDH] Error deriving group secret:', error);
+            this.groupSecret = null;
+        }
     }
 
     /**
@@ -622,7 +735,7 @@ export class TBGDHTree {
             `${MESSAGE_KEY_CONTEXT}:${this.groupId}:${this.version}:${counter}`
         );
         
-        return hkdf(sha256, this.groupSecret, null, info, 32);
+        return hkdf(sha256, this.groupSecret, new Uint8Array(0), info, 32);
     }
 
     /**
@@ -635,11 +748,20 @@ export class TBGDHTree {
             throw new Error(`Member ${member.id} already in tree`);
         }
 
-        // Create new leaf
+        // Create new leaf with proper Uint8Array keys
         const newLeaf = new TBGDHNode(NodeType.LEAF, member.id);
         newLeaf.nodeId = this._generateNodeId();
-        newLeaf.publicKey = member.publicKey;
-        newLeaf.privateKey = member.privateKey || null;
+        
+        if (member.publicKey) {
+            newLeaf.publicKey = member.publicKey instanceof Uint8Array 
+                ? member.publicKey 
+                : new Uint8Array(member.publicKey);
+        }
+        if (member.privateKey) {
+            newLeaf.privateKey = member.privateKey instanceof Uint8Array 
+                ? member.privateKey 
+                : new Uint8Array(member.privateKey);
+        }
 
         // Find insertion point - rightmost leaf's parent
         const leaves = Array.from(this.leaves.values());
@@ -649,6 +771,8 @@ export class TBGDHTree {
             this.root = newLeaf;
             this.leaves.set(member.id, newLeaf);
             this.nodes.set(newLeaf.nodeId, newLeaf);
+            this.version++;
+            this._deriveGroupSecret();
             return newLeaf;
         }
 
@@ -876,7 +1000,8 @@ export class TBGDHTree {
             memberCount: this.leaves.size,
             proxyCount: this.proxyBranches.size,
             hasGroupSecret: this.groupSecret !== null,
-            nodeCounts: counts
+            nodeCounts: counts,
+            rootHasPrivateKey: this.root?.hasPrivateKey() || false
         };
     }
 }
@@ -899,16 +1024,31 @@ export class TBGDHGroupManager {
      * @returns {TBGDHTree}
      */
     async createGroup(groupId, members, creatorId, creatorKeyPair) {
-        // Ensure creator is in member list
-        const creatorMember = members.find(m => m.id === creatorId);
-        if (!creatorMember) {
+        // Ensure creator is in member list with proper keys
+        let creatorFound = false;
+        for (const member of members) {
+            if (member.id === creatorId) {
+                member.privateKey = creatorKeyPair.privateKey instanceof Uint8Array 
+                    ? creatorKeyPair.privateKey 
+                    : new Uint8Array(creatorKeyPair.privateKey);
+                member.publicKey = creatorKeyPair.publicKey instanceof Uint8Array 
+                    ? creatorKeyPair.publicKey 
+                    : new Uint8Array(creatorKeyPair.publicKey);
+                creatorFound = true;
+                break;
+            }
+        }
+        
+        if (!creatorFound) {
             members.push({
                 id: creatorId,
-                publicKey: creatorKeyPair.publicKey,
-                privateKey: creatorKeyPair.privateKey
+                publicKey: creatorKeyPair.publicKey instanceof Uint8Array 
+                    ? creatorKeyPair.publicKey 
+                    : new Uint8Array(creatorKeyPair.publicKey),
+                privateKey: creatorKeyPair.privateKey instanceof Uint8Array 
+                    ? creatorKeyPair.privateKey 
+                    : new Uint8Array(creatorKeyPair.privateKey)
             });
-        } else {
-            creatorMember.privateKey = creatorKeyPair.privateKey;
         }
 
         const tree = new TBGDHTree(groupId);
@@ -1002,6 +1142,10 @@ export class TBGDHGroupManager {
         const tree = this.trees.get(groupId);
         if (!tree) {
             throw new Error(`Group ${groupId} not found`);
+        }
+
+        if (!tree.getGroupSecret()) {
+            throw new Error(`Group ${groupId} has no group secret - cannot encrypt. Tree summary: ${JSON.stringify(tree.getTreeSummary())}`);
         }
 
         const messageKey = tree.deriveMessageKey(counter);

@@ -6,49 +6,83 @@
 import { TBGDHTree, TBGDHNode, TBGDHGroupManager, ProxyBranchData, NodeType } from '../crypto/tbgdh.js';
 import { GroupChatCrypto } from '../crypto/group.js';
 import * as cryptoUtils from '../crypto/utils.js';
-import { x25519 } from 'https://esm.sh/@noble/curves@1.2.0/ed25519';
-import { randomBytes } from 'https://esm.sh/@noble/hashes@1.3.0/utils';
+import { x25519 } from '@noble/curves/ed25519';
+import * as ed25519 from '@noble/ed25519';
+import { sha512 } from '@noble/hashes/sha512';
+import { randomBytes, bytesToHex } from '@noble/hashes/utils';
+
+// Enable synchronous ed25519 methods
+ed25519.etc.sha512Sync = (...m) => sha512(ed25519.etc.concatBytes(...m));
 
 /**
- * Generate a test key pair.
+ * Generate a test key pair for x25519 DH.
+ * @param {string} id - Member identifier
  * @returns {Object} {id, publicKey, privateKey}
  */
 function generateTestMember(id) {
     const privateKey = randomBytes(32);
     const publicKey = x25519.getPublicKey(privateKey);
-    return { id, publicKey, privateKey };
+    return { id, publicKey: new Uint8Array(publicKey), privateKey: new Uint8Array(privateKey) };
 }
 
 /**
- * Generate a mock pre-key bundle for testing.
- * @param {Object} member - Member with id, publicKey, privateKey
- * @returns {Object} Pre-key bundle
+ * Generate a proper pre-key bundle with valid signatures for testing.
+ * @param {Object} member - Member with id, publicKey, privateKey (x25519 keys)
+ * @returns {Object} Pre-key bundle with private keys for verification
  */
-function generateMockPreKeyBundle(member) {
+function generateProperPreKeyBundle(member) {
+    // Generate Ed25519 signing key pair (separate from x25519 DH keys)
+    const signingPrivateKey = ed25519.utils.randomPrivateKey();
+    const signingPublicKey = ed25519.getPublicKey(signingPrivateKey);
+    
+    // Generate x25519 signed pre-key
     const signedPreKeyPrivate = randomBytes(32);
     const signedPreKeyPublic = x25519.getPublicKey(signedPreKeyPrivate);
     
+    // Generate x25519 one-time pre-key
     const oneTimePreKeyPrivate = randomBytes(32);
     const oneTimePreKeyPublic = x25519.getPublicKey(oneTimePreKeyPrivate);
 
+    const timestamp = Date.now();
+    const keyId = 1;
+
+    // Create proper signature payload (same as in cryptoUtils.generateSignedPreKey)
+    const keyIdBytes = new Uint8Array(4);
+    new DataView(keyIdBytes.buffer).setUint32(0, keyId, false);
+    
+    const timestampBytes = new Uint8Array(8);
+    new DataView(timestampBytes.buffer).setBigUint64(0, BigInt(timestamp), false);
+    
+    const signaturePayload = new Uint8Array(
+        keyIdBytes.length + signedPreKeyPublic.length + timestampBytes.length
+    );
+    signaturePayload.set(keyIdBytes);
+    signaturePayload.set(signedPreKeyPublic, keyIdBytes.length);
+    signaturePayload.set(timestampBytes, keyIdBytes.length + signedPreKeyPublic.length);
+    
+    // Sign with Ed25519
+    const signature = ed25519.sign(signaturePayload, signingPrivateKey);
+
     return {
         bundle: {
-            identity_key: cryptoUtils.bytesToHex(member.publicKey),
+            identity_key: bytesToHex(member.publicKey),
+            signing_public_key: bytesToHex(signingPublicKey), // Ed25519 public key for verification
             signed_pre_key: {
-                key_id: 1,
-                public_key: cryptoUtils.bytesToHex(signedPreKeyPublic),
-                signature: cryptoUtils.bytesToHex(randomBytes(64)), // Mock signature
-                timestamp: Date.now()
+                key_id: keyId,
+                public_key: bytesToHex(signedPreKeyPublic),
+                signature: bytesToHex(signature),
+                timestamp: timestamp
             },
             one_time_pre_keys: [{
                 key_id: 1,
-                public_key: cryptoUtils.bytesToHex(oneTimePreKeyPublic)
+                public_key: bytesToHex(oneTimePreKeyPublic)
             }]
         },
         privateKeys: {
             identity: member.privateKey,
-            signedPreKey: signedPreKeyPrivate,
-            oneTimePreKey: oneTimePreKeyPrivate
+            signing: signingPrivateKey,
+            signedPreKey: new Uint8Array(signedPreKeyPrivate),
+            oneTimePreKey: new Uint8Array(oneTimePreKeyPrivate)
         }
     };
 }
@@ -103,7 +137,8 @@ export async function testTreeConstruction() {
             console.log('✓ Group secret derived successfully');
         } else {
             results.failed++;
-            results.errors.push('Failed to derive group secret');
+            const summary = tree.getTreeSummary();
+            results.errors.push(`Failed to derive group secret. Summary: ${JSON.stringify(summary)}`);
         }
 
         // Test with 4 members
@@ -119,6 +154,16 @@ export async function testTreeConstruction() {
         } else {
             results.failed++;
             results.errors.push(`Expected 4 leaves, got ${tree4.leaves.size}`);
+        }
+
+        // 4-member tree should also have group secret
+        if (tree4.getGroupSecret()) {
+            results.passed++;
+            console.log('✓ 4-member tree has group secret');
+        } else {
+            results.failed++;
+            const summary = tree4.getTreeSummary();
+            results.errors.push(`4-member tree failed to derive group secret. Summary: ${JSON.stringify(summary)}`);
         }
 
         console.log('Tree summary:', tree4.getTreeSummary());
@@ -175,12 +220,21 @@ export async function testDHKeyComputation() {
         const dh1 = x25519.getSharedSecret(alice.privateKey, bob.publicKey);
         const dh2 = x25519.getSharedSecret(bob.privateKey, alice.publicKey);
 
-        if (cryptoUtils.bytesToHex(dh1) === cryptoUtils.bytesToHex(dh2)) {
+        if (bytesToHex(dh1) === bytesToHex(dh2)) {
             results.passed++;
             console.log('✓ DH computation is symmetric');
         } else {
             results.failed++;
             results.errors.push('DH computation not symmetric');
+        }
+
+        // Verify root private key matches DH result
+        if (bytesToHex(tree.root.privateKey) === bytesToHex(dh1)) {
+            results.passed++;
+            console.log('✓ Root private key matches DH result');
+        } else {
+            results.failed++;
+            results.errors.push('Root private key does not match DH result');
         }
 
     } catch (error) {
@@ -205,23 +259,25 @@ export async function testProxyBranches() {
 
     try {
         const alice = generateTestMember('alice');
+        const bob = generateTestMember('bob');
+
+        // Generate proper pre-key bundle for Bob
+        const bobPreKey = generateProperPreKeyBundle(bob);
+
+        // Create Bob as public-key-only member (simulating offline)
         const bobPublicOnly = {
             id: 'bob',
-            publicKey: generateTestMember('bob').publicKey,
-            privateKey: null // Bob is offline
+            publicKey: bob.publicKey,
+            privateKey: null // Bob is offline, we don't have his private key
         };
-        const bobFull = generateTestMember('bob');
-        bobFull.publicKey = bobPublicOnly.publicKey;
-
-        // Generate mock pre-key bundle for Bob
-        const bobPreKey = generateMockPreKeyBundle(bobFull);
 
         const tree = new TBGDHTree('proxy-test');
         tree.buildTree([alice, bobPublicOnly], 'alice');
 
-        // Initially, we can't compute group secret without Bob's private key
-        // (Note: This test assumes the tree doesn't have Bob's private key)
-        
+        // Check initial state - should NOT have group secret since Bob has no private key
+        const summaryBefore = tree.getTreeSummary();
+        console.log('Before proxy:', summaryBefore);
+
         // Create proxy branch for Bob
         await tree.createProxyBranch('bob', bobPreKey.bundle, alice.privateKey);
 
@@ -245,7 +301,7 @@ export async function testProxyBranches() {
         // Verify Bob can decrypt the proxy branch
         try {
             const branchKey = tree.verifyAndIntegrateProxy(proxyData, {
-                identityPrivate: bobFull.privateKey,
+                identityPrivate: bob.privateKey,
                 signedPreKeyPrivate: bobPreKey.privateKeys.signedPreKey,
                 oneTimePreKeyPrivate: bobPreKey.privateKeys.oneTimePreKey
             });
@@ -260,6 +316,18 @@ export async function testProxyBranches() {
         } catch (error) {
             results.failed++;
             results.errors.push(`Proxy verification failed: ${error.message}`);
+        }
+
+        // After proxy creation, tree should have group secret
+        const summaryAfter = tree.getTreeSummary();
+        console.log('After proxy:', summaryAfter);
+
+        if (summaryAfter.hasGroupSecret) {
+            results.passed++;
+            console.log('✓ Tree has group secret after proxy creation');
+        } else {
+            results.failed++;
+            results.errors.push('Tree should have group secret after proxy creation');
         }
 
     } catch (error) {
@@ -292,6 +360,14 @@ export async function testMemberOperations() {
         const initialVersion = tree.version;
         console.log('Initial tree:', tree.getTreeSummary());
 
+        if (tree.getGroupSecret()) {
+            results.passed++;
+            console.log('✓ Initial tree has group secret');
+        } else {
+            results.failed++;
+            results.errors.push('Initial tree missing group secret');
+        }
+
         // Add Charlie
         const charlie = generateTestMember('charlie');
         tree.addMember(charlie);
@@ -314,6 +390,15 @@ export async function testMemberOperations() {
 
         console.log('After adding Charlie:', tree.getTreeSummary());
 
+        // Tree should still have group secret after adding
+        if (tree.getGroupSecret()) {
+            results.passed++;
+            console.log('✓ Tree still has group secret after add');
+        } else {
+            results.failed++;
+            results.errors.push('Tree lost group secret after add');
+        }
+
         // Remove Bob
         const versionBeforeRemove = tree.version;
         tree.removeMember('bob');
@@ -335,6 +420,15 @@ export async function testMemberOperations() {
         }
 
         console.log('After removing Bob:', tree.getTreeSummary());
+
+        // Tree should still have group secret after removing
+        if (tree.getGroupSecret()) {
+            results.passed++;
+            console.log('✓ Tree still has group secret after remove');
+        } else {
+            results.failed++;
+            results.errors.push('Tree lost group secret after remove');
+        }
 
     } catch (error) {
         results.failed++;
@@ -366,6 +460,19 @@ export async function testGroupMessageEncryption() {
             publicKey: alice.publicKey,
             privateKey: alice.privateKey
         });
+
+        const tree = manager.getTree('enc-test');
+        console.log('Encryption test tree:', tree.getTreeSummary());
+
+        // Verify group secret exists before encryption
+        if (!tree.getGroupSecret()) {
+            results.failed++;
+            results.errors.push('Group secret not available for encryption');
+            return results;
+        }
+
+        results.passed++;
+        console.log('✓ Group secret available for encryption');
 
         const testMessage = 'Hello, group! This is a test message.';
         const encrypted = manager.encryptGroupMessage('enc-test', testMessage, 1);
@@ -407,10 +514,16 @@ export async function testGroupMessageEncryption() {
         let allDecrypted = true;
 
         for (let i = 0; i < messages.length; i++) {
-            const enc = manager.encryptGroupMessage('enc-test', messages[i], i + 10);
-            const dec = manager.decryptGroupMessage(enc);
-            if (dec !== messages[i]) {
+            try {
+                const enc = manager.encryptGroupMessage('enc-test', messages[i], i + 10);
+                const dec = manager.decryptGroupMessage(enc);
+                if (dec !== messages[i]) {
+                    allDecrypted = false;
+                    break;
+                }
+            } catch (e) {
                 allDecrypted = false;
+                console.error(`Message ${i} failed:`, e);
                 break;
             }
         }
@@ -451,6 +564,8 @@ export async function testTreeSerialization() {
         const tree = new TBGDHTree('serial-test');
         tree.buildTree([alice, bob, charlie], 'alice');
 
+        console.log('Original tree:', tree.getTreeSummary());
+
         // Serialize without private keys (for transmission)
         const serializedPublic = tree.serialize(false);
 
@@ -481,9 +596,20 @@ export async function testTreeSerialization() {
             results.errors.push('Version not preserved');
         }
 
+        // Deserialize without private keys should NOT have group secret
+        if (!deserializedTree.getGroupSecret()) {
+            results.passed++;
+            console.log('✓ Deserialized tree (no private keys) correctly has no group secret');
+        } else {
+            results.failed++;
+            results.errors.push('Deserialized tree without private keys should not have group secret');
+        }
+
         // Serialize with private keys (for local storage)
         const serializedFull = tree.serialize(true);
         const deserializedFull = TBGDHTree.deserialize(serializedFull);
+
+        console.log('Deserialized full tree:', deserializedFull.getTreeSummary());
 
         // Check that group secret can be derived after deserialization with private keys
         if (deserializedFull.getGroupSecret()) {
@@ -491,7 +617,7 @@ export async function testTreeSerialization() {
             console.log('✓ Group secret derivable after full deserialization');
         } else {
             results.failed++;
-            results.errors.push('Cannot derive group secret after deserialization');
+            results.errors.push('Cannot derive group secret after full deserialization');
         }
 
     } catch (error) {
@@ -535,6 +661,16 @@ export async function testGroupChatCryptoIntegration() {
             results.errors.push('Group initialization failed');
         }
 
+        // Check if group has secret
+        if (groupCrypto.hasGroupSecret('integration-test')) {
+            results.passed++;
+            console.log('✓ Group has group secret');
+        } else {
+            results.failed++;
+            results.errors.push('Group missing group secret');
+            return results; // Can't continue without group secret
+        }
+
         // Encrypt message
         const encrypted = groupCrypto.encryptMessage('integration-test', 'Test message');
 
@@ -554,7 +690,7 @@ export async function testGroupChatCryptoIntegration() {
             console.log('✓ Message decrypted via GroupChatCrypto');
         } else {
             results.failed++;
-            results.errors.push('Decryption failed');
+            results.errors.push(`Decryption failed: got "${decrypted}"`);
         }
 
         // Check group summary
@@ -596,6 +732,8 @@ export async function testVersionSynchronization() {
         aliceTree.buildTree([alice, bob], 'alice');
         const v1 = aliceTree.version;
 
+        console.log('Alice tree v1:', aliceTree.getTreeSummary());
+
         // Serialize and send to Bob (simulated)
         const treeState = aliceTree.serialize(false);
 
@@ -615,6 +753,8 @@ export async function testVersionSynchronization() {
         aliceTree.addMember(charlie);
         const v2 = aliceTree.version;
 
+        console.log('Alice tree v2:', aliceTree.getTreeSummary());
+
         if (v2 > v1) {
             results.passed++;
             console.log('✓ Version incremented on Alice\'s side');
@@ -632,8 +772,8 @@ export async function testVersionSynchronization() {
             results.errors.push('Sync detection failed');
         }
 
-        // Bob receives update and resynchronizes
-        const updateState = aliceTree.serialize(false);
+        // Bob receives update and resynchronizes (with private keys this time)
+        const updateState = aliceTree.serialize(true);
         const resyncedTree = TBGDHTree.deserialize(updateState);
 
         if (resyncedTree.version === aliceTree.version && resyncedTree.leaves.size === 3) {
@@ -642,6 +782,92 @@ export async function testVersionSynchronization() {
         } else {
             results.failed++;
             results.errors.push('Resynchronization failed');
+        }
+
+        // Verify resynced tree has group secret
+        if (resyncedTree.getGroupSecret()) {
+            results.passed++;
+            console.log('✓ Resynced tree has group secret');
+        } else {
+            results.failed++;
+            results.errors.push('Resynced tree missing group secret');
+        }
+
+    } catch (error) {
+        results.failed++;
+        results.errors.push(`Test error: ${error.message}`);
+        console.error('✗ Test error:', error);
+    }
+
+    return results;
+}
+
+/**
+ * Test Ed25519 signature verification for signed pre-keys.
+ */
+export async function testSignedPreKeySignature() {
+    const results = {
+        name: 'Signed Pre-Key Signature Verification',
+        passed: 0,
+        failed: 0,
+        errors: []
+    };
+
+    try {
+        const member = generateTestMember('testuser');
+        const preKeyData = generateProperPreKeyBundle(member);
+
+        // Verify the signature we generated
+        const keyIdBytes = new Uint8Array(4);
+        new DataView(keyIdBytes.buffer).setUint32(0, preKeyData.bundle.signed_pre_key.key_id, false);
+        
+        const publicKeyBytes = cryptoUtils.hexToBytes(preKeyData.bundle.signed_pre_key.public_key);
+        
+        const timestampBytes = new Uint8Array(8);
+        new DataView(timestampBytes.buffer).setBigUint64(0, BigInt(preKeyData.bundle.signed_pre_key.timestamp), false);
+        
+        const signaturePayload = new Uint8Array(
+            keyIdBytes.length + publicKeyBytes.length + timestampBytes.length
+        );
+        signaturePayload.set(keyIdBytes);
+        signaturePayload.set(publicKeyBytes, keyIdBytes.length);
+        signaturePayload.set(timestampBytes, keyIdBytes.length + publicKeyBytes.length);
+        
+        const signatureBytes = cryptoUtils.hexToBytes(preKeyData.bundle.signed_pre_key.signature);
+        const signingPublicKey = cryptoUtils.hexToBytes(preKeyData.bundle.signing_public_key);
+        
+        const isValid = ed25519.verify(signatureBytes, signaturePayload, signingPublicKey);
+
+        if (isValid) {
+            results.passed++;
+            console.log('✓ Generated signed pre-key has valid signature');
+        } else {
+            results.failed++;
+            results.errors.push('Generated signature is invalid');
+        }
+
+        // Test with tampered data
+        const tamperedPayload = new Uint8Array(signaturePayload);
+        tamperedPayload[0] ^= 0xFF; // Flip bits
+
+        const isTamperedValid = ed25519.verify(signatureBytes, tamperedPayload, signingPublicKey);
+        if (!isTamperedValid) {
+            results.passed++;
+            console.log('✓ Tampered payload correctly rejected');
+        } else {
+            results.failed++;
+            results.errors.push('Tampered payload was incorrectly accepted');
+        }
+
+        // Test with wrong public key
+        const wrongKey = ed25519.getPublicKey(ed25519.utils.randomPrivateKey());
+        const isWrongKeyValid = ed25519.verify(signatureBytes, signaturePayload, wrongKey);
+        if (!isWrongKeyValid) {
+            results.passed++;
+            console.log('✓ Wrong public key correctly rejected');
+        } else {
+            results.failed++;
+            results.errors.push('Wrong public key was incorrectly accepted');
         }
 
     } catch (error) {

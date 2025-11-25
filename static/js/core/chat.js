@@ -34,7 +34,7 @@ async function initializeChatView(chatId) {
     }
     
     appState.setCurrentUser(username);
-    console.log('[DEBUG] Initializing chat page for user:', username, 'chat:', chatId);
+    console.log('[Chat] Initializing chat page for user:', username, 'chat:', chatId);
     
     if (!cryptoManager.isInitialized()) {
         const cryptoInit = await cryptoManager.initialize(username);
@@ -59,7 +59,7 @@ async function initializeChatView(chatId) {
 
 async function loadChatData(chatId) {
     try {
-        console.log('[DEBUG] Loading chat data for chat:', chatId);
+        console.log('[Chat] Loading chat data for chat:', chatId);
         
         const loadingElement = document.getElementById('loading');
         if (loadingElement) {
@@ -84,9 +84,12 @@ async function loadChatData(chatId) {
             }
         }
         
-        console.log('[DEBUG] Chat has', chat.messages ? chat.messages.length : 0, 'messages');
+        console.log('[Chat] Chat has', chat.messages ? chat.messages.length : 0, 'messages');
         
-        if (chat.messages && chat.messages.length > 0) {
+        const isGroupChat = cryptoManager.isGroupChat(chatId);
+        
+        // Sync counter for direct chats
+        if (!isGroupChat && chat.messages && chat.messages.length > 0) {
             let highestCounter = 0;
             for (const msg of chat.messages) {
                 if (msg.message) {
@@ -96,7 +99,7 @@ async function loadChatData(chatId) {
                             highestCounter = encryptedMsg.counter;
                         }
                     } catch (e) {
-                        console.error('[DEBUG] Error parsing message:', e);
+                        console.error('[Chat] Error parsing message:', e);
                     }
                 }
             }
@@ -109,12 +112,12 @@ async function loadChatData(chatId) {
                 convState.nextCounter = highestCounter + 1;
             }
             
-            console.log(`[DEBUG] Synced counter for chat ${chatId} to ${highestCounter + 1}`);
+            console.log(`[Chat] Synced counter for chat ${chatId} to ${highestCounter + 1}`);
         }
 
         await displayMessages(chat.messages, chatId);
     } catch (error) {
-        console.error('[DEBUG] Error loading chat:', error);
+        console.error('[Chat] Error loading chat:', error);
         showMessage('Error loading chat data', true);
     }
 }
@@ -130,15 +133,14 @@ function displayMessages(messages, chatId) {
         return;
     }
 
-    const isGroupChat = window.chatData?.participants?.length > 2;
+    const isGroupChat = cryptoManager.isGroupChat(chatId);
     const currentUser = appState.getCurrentUser();
-    console.log('[DEBUG] Displaying', messages.length, 'messages for', isGroupChat ? 'group' : 'direct', 'chat');
+    console.log('[Chat] Displaying', messages.length, 'messages for', isGroupChat ? 'group' : 'direct', 'chat');
     
     let successfulDecryptions = 0;
     let failedDecryptions = 0;
     
     const messagesByDate = groupMessagesByDate(messages);
-    const directCrypto = cryptoManager.getDirectCrypto();
     
     for (const [dateHeader, dateMessages] of Object.entries(messagesByDate)) {
         const dateDiv = document.createElement('div');
@@ -152,10 +154,10 @@ function displayMessages(messages, chatId) {
             if (message.message) {
                 try {
                     const encryptedMessage = JSON.parse(message.message);
-                    messageText = directCrypto.decryptInboundMessage(chatId.toString(), encryptedMessage);
+                    messageText = cryptoManager.decryptMessage(chatId, encryptedMessage);
                     successfulDecryptions++;
                 } catch (error) {
-                    console.error('[DEBUG] Decryption error for message from', message.sender, ':', error);
+                    console.error('[Chat] Decryption error for message from', message.sender, ':', error);
                     messageText = '[Failed to decrypt]';
                     failedDecryptions++;
                 }
@@ -185,7 +187,7 @@ function displayMessages(messages, chatId) {
         }
     }
 
-    console.log('[DEBUG] Decryption statistics: Success:', successfulDecryptions, 'Failed:', failedDecryptions);
+    console.log('[Chat] Decryption statistics: Success:', successfulDecryptions, 'Failed:', failedDecryptions);
     container.scrollTop = container.scrollHeight;
 }
 
@@ -195,11 +197,11 @@ function setupMessageForm(chatId) {
     const charCounter = document.getElementById('char-counter');
     
     if (!messageForm || !messageInput) {
-        console.error('[DEBUG] Message form elements not found');
+        console.error('[Chat] Message form elements not found');
         return;
     }
 
-    console.log('[DEBUG] Setting up message form for chat', chatId);
+    console.log('[Chat] Setting up message form for chat', chatId);
 
     function autoResize() {
         messageInput.style.height = 'auto';
@@ -233,12 +235,24 @@ function setupMessageForm(chatId) {
         if (!messageText) return;
 
         try {
-            const directCrypto = cryptoManager.getDirectCrypto();
-            const counter = directCrypto.getCurrentCounter(chatId.toString());
+            const convState = cryptoManager.getConversation(chatId);
+            const isGroupChat = cryptoManager.isGroupChat(chatId);
             
-            console.log('[DEBUG] Encrypting message with counter:', counter);
+            let encryptedMessage;
+            let counter;
             
-            const encryptedMessage = await directCrypto.encryptOutboundMessage(chatId.toString(), messageText, counter);
+            if (isGroupChat) {
+                // Group chat - counter is managed internally by groupCrypto
+                encryptedMessage = await cryptoManager.encryptMessage(chatId, messageText, 0);
+                counter = encryptedMessage.counter;
+                console.log('[Chat] Encrypted group message');
+            } else {
+                // Direct chat
+                const directCrypto = cryptoManager.getDirectCrypto();
+                counter = directCrypto.getCurrentCounter(chatId.toString());
+                console.log('[Chat] Encrypting direct message with counter:', counter);
+                encryptedMessage = await cryptoManager.encryptMessage(chatId, messageText, counter);
+            }
             
             const response = await fetch('/api/send_message', {
                 method: 'POST',
@@ -246,26 +260,29 @@ function setupMessageForm(chatId) {
                 body: JSON.stringify({
                     chat_id: chatId,
                     encrypted_message: encryptedMessage,
-                    message_counter: counter
+                    message_counter: counter,
+                    is_group: isGroupChat
                 })
             });
             
             const data = await response.json();
             if (data.status === 'OK') {
-                directCrypto.incrementCounter(chatId.toString());
-                
-                const convState = cryptoManager.getConversation(chatId);
-                if (convState) {
-                    convState.nextCounter = counter + 1;
+                if (!isGroupChat) {
+                    const directCrypto = cryptoManager.getDirectCrypto();
+                    directCrypto.incrementCounter(chatId.toString());
+                    
+                    if (convState) {
+                        convState.nextCounter = counter + 1;
+                    }
                 }
                 messageInput.value = '';
                 autoResize();
-                console.log('[DEBUG] Message sent successfully');
+                console.log('[Chat] Message sent successfully');
             } else {
                 showMessage('Error sending message: ' + data.message, true);
             }
         } catch (error) {
-            console.error('[DEBUG] Error sending message:', error);
+            console.error('[Chat] Error sending message:', error);
             showMessage('Error sending message: ' + error.message, true);
         }
     });

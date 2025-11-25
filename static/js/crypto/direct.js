@@ -4,11 +4,10 @@
  * @module crypto/direct
  */
 
-import { x25519 } from 'https://esm.sh/@noble/curves@1.2.0/ed25519';
-import { hkdf } from 'https://esm.sh/@noble/hashes@1.3.0/hkdf';
-import { chacha20poly1305 } from 'https://esm.sh/@noble/ciphers@1.3.0/chacha';
-import { sha256 } from 'https://esm.sh/@noble/hashes@1.3.0/sha256';
-import { hexToBytes, bytesToHex } from 'https://esm.sh/@noble/hashes@1.3.0/utils';
+import { x25519 } from '@noble/curves/ed25519';
+import { hkdf } from '@noble/hashes/hkdf';
+import { chacha20poly1305 } from '@noble/ciphers/chacha';
+import { sha256 } from '@noble/hashes/sha256';
 import { arrayBufferToBase64, base64ToArrayBuffer, importPublicKeyFromBundle, deriveKeyPairFromPassphrase, createPublicKeyBundle } from './utils.js';
 
 /**

@@ -1,4 +1,82 @@
-2025-11-24 02:06:10,440 - root - INFO - Logging configured.
-2025-11-24 02:06:10,447 - werkzeug - WARNING -  * Debugger is active!
-2025-11-24 02:06:10,451 - werkzeug - INFO -  * Debugger PIN: 252-554-532
-2025-11-24 02:06:15,890 - root - ERROR - 404 error: 404 Not Found: The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.
+2025-11-24 16:53:01,231 - root - INFO - Logging configured.
+2025-11-24 16:53:01,237 - werkzeug - WARNING -  * Debugger is active!
+2025-11-24 16:53:01,241 - werkzeug - INFO -  * Debugger PIN: 252-554-532
+2025-11-24 16:53:07,398 - root - ERROR - 404 error: 404 Not Found: The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.
+2025-11-24 16:53:16,992 - root - DEBUG - User Alice registered successfully.
+2025-11-24 16:53:16,993 - root - DEBUG - Added signed pre-key for Alice
+2025-11-24 16:53:16,994 - root - DEBUG - Added 10 one-time pre-keys for Alice
+2025-11-24 16:53:17,002 - root - INFO - Public key bundle set for user Alice (pre-keys: True, 10 OTPs)
+2025-11-24 16:53:17,002 - root - INFO - User Alice registered successfully with E2E encryption.
+2025-11-24 16:53:21,593 - root - DEBUG - User Bob registered successfully.
+2025-11-24 16:53:21,594 - root - DEBUG - Added signed pre-key for Bob
+2025-11-24 16:53:21,594 - root - DEBUG - Added 10 one-time pre-keys for Bob
+2025-11-24 16:53:21,598 - root - INFO - Public key bundle set for user Bob (pre-keys: True, 10 OTPs)
+2025-11-24 16:53:21,598 - root - INFO - User Bob registered successfully with E2E encryption.
+2025-11-24 16:53:25,881 - root - DEBUG - User Charlie registered successfully.
+2025-11-24 16:53:25,883 - root - DEBUG - Added signed pre-key for Charlie
+2025-11-24 16:53:25,884 - root - DEBUG - Added 10 one-time pre-keys for Charlie
+2025-11-24 16:53:25,887 - root - INFO - Public key bundle set for user Charlie (pre-keys: True, 10 OTPs)
+2025-11-24 16:53:25,887 - root - INFO - User Charlie registered successfully with E2E encryption.
+2025-11-24 16:53:30,266 - root - DEBUG - User David registered successfully.
+2025-11-24 16:53:30,267 - root - DEBUG - Added signed pre-key for David
+2025-11-24 16:53:30,267 - root - DEBUG - Added 10 one-time pre-keys for David
+2025-11-24 16:53:30,272 - root - INFO - Public key bundle set for user David (pre-keys: True, 10 OTPs)
+2025-11-24 16:53:30,272 - root - INFO - User David registered successfully with E2E encryption.
+2025-11-24 16:53:34,551 - root - DEBUG - User Eve registered successfully.
+2025-11-24 16:53:34,552 - root - DEBUG - Added signed pre-key for Eve
+2025-11-24 16:53:34,553 - root - DEBUG - Added 10 one-time pre-keys for Eve
+2025-11-24 16:53:34,557 - root - INFO - Public key bundle set for user Eve (pre-keys: True, 10 OTPs)
+2025-11-24 16:53:34,557 - root - INFO - User Eve registered successfully with E2E encryption.
+2025-11-24 16:53:38,827 - root - DEBUG - User Frank registered successfully.
+2025-11-24 16:53:38,828 - root - DEBUG - Added signed pre-key for Frank
+2025-11-24 16:53:38,828 - root - DEBUG - Added 10 one-time pre-keys for Frank
+2025-11-24 16:53:38,831 - root - INFO - Public key bundle set for user Frank (pre-keys: True, 10 OTPs)
+2025-11-24 16:53:38,832 - root - INFO - User Frank registered successfully with E2E encryption.
+2025-11-24 16:53:43,151 - root - DEBUG - User Grace registered successfully.
+2025-11-24 16:53:43,152 - root - DEBUG - Added signed pre-key for Grace
+2025-11-24 16:53:43,153 - root - DEBUG - Added 10 one-time pre-keys for Grace
+2025-11-24 16:53:43,158 - root - INFO - Public key bundle set for user Grace (pre-keys: True, 10 OTPs)
+2025-11-24 16:53:43,158 - root - INFO - User Grace registered successfully with E2E encryption.
+2025-11-24 16:53:47,483 - root - DEBUG - User Henry registered successfully.
+2025-11-24 16:53:47,484 - root - DEBUG - Added signed pre-key for Henry
+2025-11-24 16:53:47,484 - root - DEBUG - Added 10 one-time pre-keys for Henry
+2025-11-24 16:53:47,488 - root - INFO - Public key bundle set for user Henry (pre-keys: True, 10 OTPs)
+2025-11-24 16:53:47,488 - root - INFO - User Henry registered successfully with E2E encryption.
+2025-11-24 16:53:51,786 - root - DEBUG - User Iris registered successfully.
+2025-11-24 16:53:51,787 - root - DEBUG - Added signed pre-key for Iris
+2025-11-24 16:53:51,787 - root - DEBUG - Added 10 one-time pre-keys for Iris
+2025-11-24 16:53:51,792 - root - INFO - Public key bundle set for user Iris (pre-keys: True, 10 OTPs)
+2025-11-24 16:53:51,792 - root - INFO - User Iris registered successfully with E2E encryption.
+2025-11-24 16:53:56,590 - root - DEBUG - User Jack registered successfully.
+2025-11-24 16:53:56,591 - root - DEBUG - Added signed pre-key for Jack
+2025-11-24 16:53:56,591 - root - DEBUG - Added 10 one-time pre-keys for Jack
+2025-11-24 16:53:56,595 - root - INFO - Public key bundle set for user Jack (pre-keys: True, 10 OTPs)
+2025-11-24 16:53:56,595 - root - INFO - User Jack registered successfully with E2E encryption.
+2025-11-24 16:53:56,843 - root - INFO - User Alice logged in successfully.
+2025-11-24 16:53:57,127 - root - INFO - User Bob logged in successfully.
+2025-11-24 16:53:57,444 - root - INFO - User Charlie logged in successfully.
+2025-11-24 16:53:57,753 - root - INFO - User David logged in successfully.
+2025-11-24 16:53:58,000 - root - INFO - User Eve logged in successfully.
+2025-11-24 16:53:58,255 - root - INFO - User Frank logged in successfully.
+2025-11-24 16:53:58,499 - root - INFO - User Grace logged in successfully.
+2025-11-24 16:53:58,754 - root - INFO - User Henry logged in successfully.
+2025-11-24 16:53:59,056 - root - INFO - User Iris logged in successfully.
+2025-11-24 16:53:59,344 - root - INFO - User Jack logged in successfully.
+2025-11-24 17:10:36,026 - root - INFO - User Alice logged in successfully.
+2025-11-24 17:10:36,991 - root - ERROR - 404 error: 404 Not Found: The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.
+2025-11-24 17:10:40,363 - root - ERROR - 404 error: 404 Not Found: The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.
+2025-11-24 17:10:43,914 - root - DEBUG - Conversation created successfully with ID: 1
+2025-11-24 17:10:44,025 - root - ERROR - 404 error: 404 Not Found: The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.
+2025-11-24 17:10:45,855 - root - INFO - Alice connected
+2025-11-24 17:10:45,868 - root - INFO - Alice joined chat room 1
+2025-11-24 17:10:48,413 - root - DEBUG - Message appended to conversation 1 successfully.
+2025-11-24 17:10:48,416 - root - INFO - Message sent by Alice to chat 1
+2025-11-24 17:10:50,442 - root - INFO - Alice disconnected
+2025-11-24 17:10:50,516 - root - ERROR - 404 error: 404 Not Found: The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.
+2025-11-24 17:10:54,316 - root - ERROR - 404 error: 404 Not Found: The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.
+2025-11-24 17:10:59,220 - root - INFO - User Bob logged in successfully.
+2025-11-24 17:11:00,116 - root - ERROR - 404 error: 404 Not Found: The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.
+2025-11-24 17:11:08,217 - root - ERROR - 404 error: 404 Not Found: The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.
+2025-11-24 17:11:09,714 - root - INFO - Bob connected
+2025-11-24 17:11:09,725 - root - INFO - Bob joined chat room 1
+2025-11-24 17:12:42,469 - root - INFO - Bob disconnected

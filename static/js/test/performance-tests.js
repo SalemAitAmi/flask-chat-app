@@ -5,8 +5,8 @@
  */
 
 import * as cryptoUtils from '../crypto/utils.js';
-import * as ed25519 from 'https://esm.sh/@noble/ed25519@2.0.0';
-import { sha512 } from 'https://esm.sh/@noble/hashes@1.3.0/sha512';
+import * as ed25519 from '@noble/ed25519';
+import { sha512 } from '@noble/hashes/sha512';
 
 // Ensure ed25519 sync is available
 ed25519.etc.sha512Sync = (...m) => sha512(ed25519.etc.concatBytes(...m));
