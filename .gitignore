@@ -14,3 +14,6 @@ static/dist/
 
 # npm lockfile
 package-lock.json
+
+# Log
+app.log
