@@ -3,8 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <title>Secure Chat</title>
-    <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.8.1/socket.io.js" integrity="sha512-8BHxHDLsOHx+flIrQ0DrZcea7MkHqRU5GbTHmbdzMRnAaoCIkZ97PqZcXJkKZckMMhqfoeaJE+DNUVuyoQsO3Q==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <link href="{{ url_for('static', filename='css/tailwind.css') }}" rel="stylesheet">
     <script type="module" src="{{ url_for('static', filename='dist/bundle.js') }}"></script>
 </head>
 <body class="bg-gray-900 text-white min-h-screen flex flex-col">
@@ -13,7 +12,6 @@
         <div class="space-x-4">
             <button id="run-tests-btn" class="text-blue-400 hover:text-blue-300 text-sm">Test</button>
             <button id="run-perf-tests-btn" class="text-blue-400 hover:text-blue-300 text-sm">Performance Test</button>
-            <button id="run-tbgdh-tests-btn" class="text-green-400 hover:text-green-300 text-sm">TBGDH Test</button>
         </div>
     </nav>
     <main class="flex-grow p-4">{% block content %}{% endblock %}</main>

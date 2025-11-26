@@ -3,7 +3,7 @@
  * @module test/tbgdh-tests
  */
 
-import { TBGDHTree, TBGDHNode, TBGDHGroupManager, ProxyBranchData, NodeType } from '../crypto/tbgdh.js';
+import { TBGDHTree, TBGDHGroupManager } from '../crypto/tbgdh.js';
 import { GroupChatCrypto } from '../crypto/group.js';
 import * as cryptoUtils from '../crypto/utils.js';
 import { x25519 } from '@noble/curves/ed25519';

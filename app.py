@@ -4,11 +4,44 @@ from flask_login import LoginManager, UserMixin, login_user, login_required, log
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 import logging
+import sys
+import argparse
+import time
 from utils import setup_logging, get_key, get_utc_timestamp
 from db_management import ChatDatabase, db
 from werkzeug.security import check_password_hash
 from pathlib import Path
 
+
+# Parse command line arguments
+parser = argparse.ArgumentParser(
+    description='Secure Chat Application',
+    epilog='''
+Examples:
+  python app.py                    # Start the application normally
+  python app.py --test             # Run correctness tests with Playwright
+  python app.py --perf-test        # Run performance tests with Playwright
+  python app.py --hard --test      # Hard reset database and run tests
+  
+Playwright Testing:
+  npm run test                     # Run correctness tests
+  npm run test-perf                # Run performance tests
+  npm run test-hard                # Run with database reset
+  npm run test-all                 # Run all test types
+  
+Setup:
+  ./setup-playwright.sh            # Install Playwright and dependencies
+  npx playwright install chromium  # Install browser manually
+    ''',
+    formatter_class=argparse.RawDescriptionHelpFormatter
+)
+parser.add_argument('--test', action='store_true', 
+                   help='Run all correctness tests using Playwright')
+parser.add_argument('--perf-test', action='store_true', 
+                   help='Run performance tests using Playwright')
+parser.add_argument('--hard', action='store_true', 
+                   help='Hard reset - use fresh database before testing')
+args = parser.parse_args()
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = get_key('secret.key')
@@ -29,6 +62,10 @@ active_users = {}
 
 # Database initialization
 with app.app_context():
+    if args.hard and db_path.exists():
+        logging.info("Hard reset requested. Removing existing database...")
+        db_path.unlink()
+    
     if not db_path.exists():
         logging.info(f"Database '{db_name}' not found. Creating and initializing database...")
         chat_db = ChatDatabase(db_name)
@@ -201,6 +238,17 @@ def logout():
     session.clear()
     return redirect(url_for('login'))
 
+
+
+@app.route('/test')
+@login_required 
+def test_page():
+    """
+    Test suite runner page.
+    
+    Provides a web interface for running and viewing test results.
+    """
+    return render_template('test.html')
 
 # ============================================================================
 # E2E ENCRYPTION API ROUTES
@@ -941,6 +989,62 @@ def get_all_users():
         return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
 
 
+
+@app.route('/api/test/results', methods=['POST'])
+def submit_test_results():
+    """
+    Submit test results from frontend to be saved as markdown files.
+    
+    Request JSON:
+        - test_type: 'correctness' or 'performance'
+        - results: Array of test result objects
+        - markdown: Pre-formatted markdown string
+    
+    Returns JSON:
+        - status: 'OK' on success, 'ERROR' on failure
+        - file_path: Path where results were saved
+    """
+    try:
+        data = request.get_json()
+        if not data:
+            return jsonify({'status': 'ERROR', 'message': 'No data provided'}), 400
+        
+        test_type = data.get('test_type', 'unknown')
+        results = data.get('results', [])
+        markdown = data.get('markdown', '')
+        
+        if not results:
+            return jsonify({'status': 'ERROR', 'message': 'No test results provided'}), 400
+        
+        # Create test_results directory if it doesn't exist
+        output_dir = Path("test_results")
+        output_dir.mkdir(exist_ok=True)
+        
+        # Generate filename
+        timestamp = int(time.time())
+        if test_type == 'performance':
+            filename = f"performance_test_results_{timestamp}.md"
+        else:
+            filename = f"correctness_test_results_{timestamp}.md"
+        
+        output_file = output_dir / filename
+        
+        # Write markdown to file
+        with open(output_file, 'w', encoding='utf-8') as f:
+            f.write(markdown)
+        
+        logging.info(f"Test results saved to {output_file}")
+        
+        return jsonify({
+            'status': 'OK', 
+            'file_path': str(output_file),
+            'test_count': len(results)
+        })
+        
+    except Exception as e:
+        logging.error(f"Error saving test results: {e}")
+        return jsonify({'status': 'ERROR', 'message': f'Failed to save results: {str(e)}'}), 500
+
 @app.route('/update_timezone', methods=['POST'])
 @login_required
 def update_timezone():
@@ -1115,4 +1219,50 @@ def not_found(error):
 
 
 if __name__ == '__main__':
-    socketio.run(app, debug=True, host='127.0.0.1', port=9090)
+    # Check if we need to run tests
+    if args.test or args.perf_test:
+        import asyncio
+        from playwright_integration import PlaywrightPythonIntegration
+        
+        async def run_playwright_tests():
+            print("🎭 Starting Playwright-based test execution...")
+            print()
+            
+            integration = PlaywrightPythonIntegration()
+            
+            # Determine test type
+            test_type = 'performance' if args.perf_test else 'all'
+            
+            # Run tests
+            success = await integration.run_tests(test_type, args.hard)
+            
+            if success:
+                print()
+                print("✅ Test execution completed successfully!")
+                print("📁 Results saved to test_results/ directory")
+            else:
+                print()
+                print("❌ Test execution failed!")
+                print("💡 Troubleshooting steps:")
+                print("1. Ensure Node.js is installed")
+                print("2. Run: npm install")
+                print("3. Run: npx playwright install chromium")
+                print("4. Check that Flask dependencies are installed")
+                
+                return False
+            
+            return True
+        
+        # Run Playwright tests
+        try:
+            success = asyncio.run(run_playwright_tests())
+            sys.exit(0 if success else 1)
+        except KeyboardInterrupt:
+            print("\n🛑 Test execution interrupted by user")
+            sys.exit(1)
+        except Exception as e:
+            print(f"\n💥 Unexpected error: {e}")
+            sys.exit(1)
+    else:
+        # Normal app execution
+        socketio.run(app, debug=True, host='127.0.0.1', port=9090)
