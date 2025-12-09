@@ -12,36 +12,6 @@ from werkzeug.security import check_password_hash
 from pathlib import Path
 
 
-# Parse command line arguments
-parser = argparse.ArgumentParser(
-    description='Secure Chat Application',
-    epilog='''
-Examples:
-  python app.py                    # Start the application normally
-  python app.py --test             # Run correctness tests with Playwright
-  python app.py --perf-test        # Run performance tests with Playwright
-  python app.py --hard --test      # Hard reset database and run tests
-  
-Playwright Testing:
-  npm run test                     # Run correctness tests
-  npm run test-perf                # Run performance tests
-  npm run test-hard                # Run with database reset
-  npm run test-all                 # Run all test types
-  
-Setup:
-  ./setup-playwright.sh            # Install Playwright and dependencies
-  npx playwright install chromium  # Install browser manually
-    ''',
-    formatter_class=argparse.RawDescriptionHelpFormatter
-)
-parser.add_argument('--test', action='store_true', 
-                   help='Run all correctness tests using Playwright')
-parser.add_argument('--perf-test', action='store_true', 
-                   help='Run performance tests using Playwright')
-parser.add_argument('--hard', action='store_true', 
-                   help='Hard reset - use fresh database before testing')
-args = parser.parse_args()
-
 app = Flask(__name__)
 app.config['SECRET_KEY'] = get_key('secret.key')
 
@@ -62,10 +32,6 @@ active_users = {}
 
 # Database initialization
 with app.app_context():
-    if args.hard and db_path.exists():
-        logging.info("Hard reset requested. Removing existing database...")
-        db_path.unlink()
-    
     if not db_path.exists():
         logging.info(f"Database '{db_name}' not found. Creating and initializing database...")
         chat_db = ChatDatabase(db_name)
@@ -896,50 +862,4 @@ def not_found(error):
 # ============================================================================
 
 if __name__ == '__main__':
-    # Check if we need to run tests
-    if args.test or args.perf_test:
-        import asyncio
-        from playwright_integration import PlaywrightPythonIntegration
-        
-        async def run_playwright_tests():
-            print("🎭 Starting Playwright-based test execution...")
-            print()
-            
-            integration = PlaywrightPythonIntegration()
-            
-            # Determine test type
-            test_type = 'performance' if args.perf_test else 'all'
-            
-            # Run tests
-            success = await integration.run_tests(test_type, args.hard)
-            
-            if success:
-                print()
-                print("✅ Test execution completed successfully!")
-                print("📁 Results saved to test_results/ directory")
-            else:
-                print()
-                print("❌ Test execution failed!")
-                print("💡 Troubleshooting steps:")
-                print("1. Ensure Node.js is installed")
-                print("2. Run: npm install")
-                print("3. Run: npx playwright install chromium")
-                print("4. Check that Flask dependencies are installed")
-                
-                return False
-            
-            return True
-        
-        # Run Playwright tests
-        try:
-            success = asyncio.run(run_playwright_tests())
-            sys.exit(0 if success else 1)
-        except KeyboardInterrupt:
-            print("\n🛑 Test execution interrupted by user")
-            sys.exit(1)
-        except Exception as e:
-            print(f"\n💥 Unexpected error: {e}")
-            sys.exit(1)
-    else:
-        # Normal app execution
-        socketio.run(app, debug=True, host='127.0.0.1', port=9090)
+    socketio.run(app, debug=True, host='127.0.0.1', port=9090)

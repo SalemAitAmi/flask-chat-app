@@ -6,12 +6,9 @@
 
 import { x25519 } from '@noble/curves/ed25519';
 import { io } from 'socket.io-client';
-import { io } from 'socket.io-client';
 
 // Make crypto libraries and socket.io available globally
-// Make crypto libraries and socket.io available globally
 window.cryptoLibs = { x25519 };
-window.io = io;
 window.io = io;
 
 import { initLoginForm, initRegisterForm } from './core/auth.js';
