@@ -4,6 +4,8 @@ from flask_login import LoginManager, UserMixin, login_user, login_required, log
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 import logging
+import base64
+import json
 from utils import setup_logging, get_key, get_utc_timestamp
 from db_management import ChatDatabase, db
 from werkzeug.security import check_password_hash
@@ -27,6 +29,7 @@ login_manager = LoginManager(app)
 setup_logging()
 active_users = {}
 
+
 # Database initialization
 with app.app_context():
     if not db_path.exists():
@@ -36,11 +39,13 @@ with app.app_context():
         chat_db.createIndexes()
         logging.info("Database initialized successfully.")
 
+
 def get_chatdb():
     """Get or create per-request ChatDatabase instance."""
     if 'chat_db' not in g:
         g.chat_db = ChatDatabase(db_name)
     return g.chat_db
+
 
 @app.teardown_appcontext
 def close_chatdb(exception):
@@ -48,17 +53,82 @@ def close_chatdb(exception):
     chat_db = g.pop('chat_db', None)
     if chat_db is not None:
         try:
-            pass
+            if hasattr(chat_db, 'connection') and chat_db.connection:
+                chat_db.connection.close()
+            db.session.remove()
         except Exception as e:
             logging.error("Error closing database connection: " + str(e))
+
 
 class User(UserMixin):
     def __init__(self, id):
         self.id = id
 
+
 @login_manager.user_loader
 def load_user(user_id):
     return User(user_id)
+
+
+# ============================================================================
+# TEST RESULTS API (kept for frontend tests to submit results)
+# ============================================================================
+
+@app.route('/api/test/results', methods=['POST'])
+def submit_test_results():
+    """
+    Submit test results from frontend to be saved as markdown files.
+    
+    Request JSON:
+        - test_type: 'correctness' or 'performance'
+        - results: Array of test result objects
+        - markdown: Pre-formatted markdown string
+    
+    Returns JSON:
+        - status: 'OK' on success, 'ERROR' on failure
+        - file_path: Path where results were saved
+    """
+    try:
+        data = request.get_json()
+        if not data:
+            return jsonify({'status': 'ERROR', 'message': 'No data provided'}), 400
+        
+        test_type = data.get('test_type', 'unknown')
+        results = data.get('results', [])
+        markdown = data.get('markdown', '')
+        
+        if not results:
+            return jsonify({'status': 'ERROR', 'message': 'No test results provided'}), 400
+        
+        # Create test_results directory if it doesn't exist
+        output_dir = Path("test_results")
+        output_dir.mkdir(exist_ok=True)
+        
+        # Generate filename
+        import time
+        timestamp = int(time.time())
+        if test_type == 'performance':
+            filename = f"performance_test_results_{timestamp}.md"
+        else:
+            filename = f"correctness_test_results_{timestamp}.md"
+        
+        output_file = output_dir / filename
+        
+        # Write markdown to file
+        with open(output_file, 'w', encoding='utf-8') as f:
+            f.write(markdown)
+        
+        logging.info(f"Test results saved to {output_file}")
+        
+        return jsonify({
+            'status': 'OK', 
+            'file_path': str(output_file),
+            'test_count': len(results)
+        })
+        
+    except Exception as e:
+        logging.error(f"Error saving test results: {e}")
+        return jsonify({'status': 'ERROR', 'message': f'Failed to save results: {str(e)}'}), 500
 
 
 # ============================================================================
@@ -67,33 +137,14 @@ def load_user(user_id):
 
 @app.route('/')
 def index():
-    """
-    Root route - redirects to login page.
-    Side effects: Redirects user to /login
-    """
+    """Root route - redirects to login page."""
     return redirect(url_for('login'))
 
 
 @app.route('/login', methods=['GET', 'POST'])
 @limiter.limit("60 per minute")
 def login():
-    """
-    User login route.
-    
-    GET: Renders login page template.
-    POST: Authenticates user credentials.
-    
-    Request JSON:
-        - username (str): User's username
-        - password (str): User's password
-    
-    Returns JSON:
-        - status: 'OK' on success, 'BAD' on invalid credentials
-        - message: Description of result
-    
-    Database: Queries User table via getUser()
-    Side effects: Creates user session, stores username and user_id
-    """
+    """User login route."""
     if request.method == 'POST':
         data = request.json
         username = data.get('username')
@@ -119,31 +170,7 @@ def login():
 @app.route('/register', methods=['GET', 'POST'])
 @limiter.limit("60 per minute")
 def register():
-    """
-    User registration route.
-    
-    GET: Renders registration page template.
-    POST: Creates new user account with E2E encryption keys.
-    
-    Request JSON:
-        - username (str): Desired username (min 3 chars)
-        - password (str): Password (min 6 chars)
-        - public_key_bundle (dict): E2E public key bundle containing:
-            - identity_key (str): Required - hex encoded identity public key
-            - signed_pre_key (dict|null): Optional - signed pre-key bundle
-            - one_time_pre_keys (list): Optional - list of one-time pre-keys
-        - passphrase_salt (str): Base64 encoded salt for key derivation
-    
-    Returns JSON:
-        - status: 'OK' on success, 'BAD' on validation failure
-        - message: Description of result
-    
-    Database: Creates entry in User table via addUser() and setUserPublicKeyBundle()
-    Side effects: Stores E2E encryption data for the user
-    
-    Note: Pre-keys can be added later via /api/e2e/update_signed_prekey and 
-          /api/e2e/add_onetime_prekeys endpoints for non-blocking registration.
-    """
+    """User registration route."""
     if request.method == 'POST':
         data = request.json
         username = data.get('username')
@@ -157,7 +184,6 @@ def register():
         if not public_key_bundle or not passphrase_salt:
             return jsonify({'status': 'BAD', 'message': 'E2E encryption data is required'}), 400
         
-        # Validate identity key is present (minimum requirement)
         if not public_key_bundle.get('identity_key'):
             return jsonify({'status': 'BAD', 'message': 'Identity key is required'}), 400
         
@@ -174,7 +200,6 @@ def register():
             public_key_bundle_json = json.dumps(public_key_bundle)
             
             if get_chatdb().addUser(username, password):
-                # Use the new method that handles partial bundles
                 if get_chatdb().setUserPublicKeyBundle(username, public_key_bundle_json, passphrase_salt_bytes):
                     logging.info(f"User {username} registered successfully with E2E encryption.")
                     return jsonify({'status': 'OK', 'message': 'Registration successful'})
@@ -192,14 +217,17 @@ def register():
 @app.route('/logout')
 @login_required
 def logout():
-    """
-    User logout route.
-    
-    Side effects: Clears user session and redirects to login page
-    """
+    """User logout route."""
     logout_user()
     session.clear()
     return redirect(url_for('login'))
+
+
+@app.route('/test')
+@login_required 
+def test_page():
+    """Test suite runner page."""
+    return render_template('test.html')
 
 
 # ============================================================================
@@ -209,26 +237,12 @@ def logout():
 @app.route('/api/e2e/public_key/<username>', methods=['GET'])
 @login_required
 def get_user_public_key(username):
-    """
-    Get user's public key bundle for E2E encryption.
-    
-    Path params:
-        - username (str): Username to fetch public key for
-    
-    Returns JSON:
-        - status: 'OK' on success, 'ERROR' on failure
-        - public_key_bundle (dict): User's public key bundle
-        - prekeys_available (bool): Whether pre-keys are available for this user
-    
-    Database: Queries User table via getUserPublicKeyBundle()
-    """
+    """Get user's public key bundle for E2E encryption."""
     try:
         public_key_bundle_json = get_chatdb().getUserPublicKeyBundle(username)
         if public_key_bundle_json:
             import json
             public_key_bundle = json.loads(public_key_bundle_json)
-            
-            # Check if pre-keys are available
             has_signed_prekey = public_key_bundle.get('signed_pre_key') is not None
             has_onetime_prekeys = bool(public_key_bundle.get('one_time_pre_keys'))
             
@@ -247,19 +261,7 @@ def get_user_public_key(username):
 @app.route('/api/e2e/chat_nonce/<int:chat_id>', methods=['GET'])
 @login_required
 def get_chat_nonce(chat_id):
-    """
-    Get salt nonce for chat encryption key derivation.
-    
-    Path params:
-        - chat_id (int): Chat ID to get nonce for
-    
-    Returns JSON:
-        - status: 'OK' on success, 'ERROR' on failure
-        - salt_nonce (str): Base64 encoded chat salt nonce
-    
-    Database: Queries Conversation table via getChatSaltNonce()
-    Access control: Verifies user is a participant in the chat
-    """
+    """Get salt nonce for chat encryption key derivation."""
     try:
         user_chats = get_chatdb().getUserChats(session['username'])
         if chat_id not in user_chats:
@@ -279,19 +281,7 @@ def get_chat_nonce(chat_id):
 @app.route('/api/e2e/passphrase_salt/<username>', methods=['GET'])
 @login_required
 def get_user_passphrase_salt(username):
-    """
-    Get user's passphrase salt for key derivation.
-    
-    Path params:
-        - username (str): Username to get salt for (must match current user)
-    
-    Returns JSON:
-        - status: 'OK' on success, 'ERROR' on failure
-        - passphrase_salt (str): Base64 encoded passphrase salt
-    
-    Database: Queries User table via getUserPassphraseSalt()
-    Access control: Only allows users to get their own salt
-    """
+    """Get user's passphrase salt for key derivation."""
     try:
         if username != session['username']:
             return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
@@ -306,35 +296,19 @@ def get_user_passphrase_salt(username):
         logging.error(f"Error getting passphrase salt for {username}: {e}")
         return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
     
+
 @app.route('/api/e2e/prekey_status/<username>', methods=['GET'])
 @login_required
 def get_prekey_status(username):
-    """
-    Get pre-key status for a user.
-    
-    Path params:
-        - username (str): Username to check (must match current user)
-    
-    Returns JSON:
-        - status: 'OK' on success
-        - signed_prekey_id: Current signed pre-key ID (null if none)
-        - signed_prekey_timestamp: Timestamp of current signed pre-key (0 if none)
-        - onetime_prekeys_count: Number of unused one-time pre-keys
-        - next_onetime_key_id: Next available one-time key ID
-        - needs_prekeys: Boolean indicating if pre-keys need to be generated
-    
-    Database: Queries pre-key tables
-    Access control: Only allows users to check their own status
-    """
+    """Get pre-key status for a user."""
     try:
         if username != session['username']:
             return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
         
         status = get_chatdb().getPreKeyStatus(username)
         if status:
-            # Determine if pre-keys need to be generated/replenished
             needs_signed = status['signed_prekey_id'] is None
-            needs_onetime = status['onetime_prekeys_count'] <= 5  # Threshold
+            needs_onetime = status['onetime_prekeys_count'] <= 5
             
             return jsonify({
                 'status': 'OK',
@@ -345,7 +319,6 @@ def get_prekey_status(username):
                 'needs_prekeys': needs_signed or needs_onetime
             })
         else:
-            # No pre-key status found - user needs to generate pre-keys
             return jsonify({
                 'status': 'OK',
                 'signed_prekey_id': None,
@@ -362,24 +335,7 @@ def get_prekey_status(username):
 @app.route('/api/e2e/update_signed_prekey', methods=['POST'])
 @login_required
 def update_signed_prekey():
-    """
-    Update user's signed pre-key.
-    Also updates the public key bundle to include the signed pre-key.
-    
-    Request JSON:
-        - username (str): Username (must match current user)
-        - signed_pre_key (dict): New signed pre-key bundle containing:
-            - key_id (int): Key identifier
-            - public_key (str): Hex encoded public key
-            - signature (str): Hex encoded signature
-            - timestamp (int): Generation timestamp
-    
-    Returns JSON:
-        - status: 'OK' on success
-    
-    Database: Updates signed pre-key in database and public key bundle
-    Access control: Only allows users to update their own keys
-    """
+    """Update user's signed pre-key."""
     try:
         data = request.json
         username = data.get('username')
@@ -391,7 +347,6 @@ def update_signed_prekey():
         if not signed_pre_key:
             return jsonify({'status': 'BAD', 'message': 'Signed pre-key required'}), 400
         
-        # Validate signed pre-key structure
         required_fields = ['key_id', 'public_key', 'signature', 'timestamp']
         for field in required_fields:
             if field not in signed_pre_key:
@@ -411,23 +366,7 @@ def update_signed_prekey():
 @app.route('/api/e2e/add_onetime_prekeys', methods=['POST'])
 @login_required
 def add_onetime_prekeys():
-    """
-    Add one-time pre-keys for a user.
-    Also updates the public key bundle to include the new pre-keys.
-    
-    Request JSON:
-        - username (str): Username (must match current user)
-        - one_time_pre_keys (list): List of one-time pre-key bundles, each containing:
-            - key_id (int): Key identifier
-            - public_key (str): Hex encoded public key
-    
-    Returns JSON:
-        - status: 'OK' on success
-        - added_count: Number of keys added
-    
-    Database: Adds one-time pre-keys to database and updates public key bundle
-    Access control: Only allows users to add their own keys
-    """
+    """Add one-time pre-keys for a user."""
     try:
         data = request.json
         username = data.get('username')
@@ -439,7 +378,6 @@ def add_onetime_prekeys():
         if not one_time_pre_keys:
             return jsonify({'status': 'BAD', 'message': 'No pre-keys provided'}), 400
         
-        # Validate pre-key structure
         for i, key in enumerate(one_time_pre_keys):
             if 'key_id' not in key or 'public_key' not in key:
                 return jsonify({'status': 'BAD', 'message': f'Invalid pre-key at index {i}'}), 400
@@ -458,20 +396,7 @@ def add_onetime_prekeys():
 @app.route('/api/e2e/consume_onetime_prekey/<username>', methods=['POST'])
 @login_required
 def consume_onetime_prekey(username):
-    """
-    Consume (mark as used) a one-time pre-key.
-    
-    Path params:
-        - username (str): Owner of the pre-key
-    
-    Request JSON:
-        - key_id (int): ID of the key to consume
-    
-    Returns JSON:
-        - status: 'OK' on success
-    
-    Database: Marks one-time pre-key as used
-    """
+    """Consume (mark as used) a one-time pre-key."""
     try:
         data = request.json
         key_id = data.get('key_id')
@@ -496,19 +421,7 @@ def consume_onetime_prekey(username):
 @app.route('/api/group/tree_state', methods=['POST'])
 @login_required
 def save_group_tree_state():
-    """
-    Save group tree state for TBGDH encryption.
-    
-    Request JSON:
-        - chat_id (int): Chat ID
-        - tree_state (dict): Serialized TBGDH tree state
-    
-    Returns JSON:
-        - status: 'OK' on success
-    
-    Database: Stores tree state in GroupTreeState table
-    WebSocket: Broadcasts tree update to other group members
-    """
+    """Save group tree state for TBGDH encryption."""
     try:
         data = request.json
         chat_id = data.get('chat_id')
@@ -517,7 +430,6 @@ def save_group_tree_state():
         if not chat_id or not tree_state:
             return jsonify({'status': 'BAD', 'message': 'Missing required fields'}), 400
         
-        # Verify user is in the chat
         user_chats = get_chatdb().getUserChats(session['username'])
         if chat_id not in user_chats:
             return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
@@ -528,7 +440,6 @@ def save_group_tree_state():
         success = get_chatdb().saveGroupTreeState(chat_id, tree_state_json, session['username'])
         
         if success:
-            # Broadcast tree update to other participants
             socketio.emit(
                 'group_tree_update',
                 {
@@ -551,20 +462,8 @@ def save_group_tree_state():
 @app.route('/api/group/tree_state/<int:chat_id>', methods=['GET'])
 @login_required
 def get_group_tree_state(chat_id):
-    """
-    Get group tree state for TBGDH encryption.
-    
-    Path params:
-        - chat_id (int): Chat ID
-    
-    Returns JSON:
-        - status: 'OK' on success
-        - tree_state: Serialized TBGDH tree state
-    
-    Database: Queries GroupTreeState table
-    """
+    """Get group tree state for TBGDH encryption."""
     try:
-        # Verify user is in the chat
         user_chats = get_chatdb().getUserChats(session['username'])
         if chat_id not in user_chats:
             return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
@@ -590,16 +489,7 @@ def get_group_tree_state(chat_id):
 @app.route('/api/chats', methods=['GET'])
 @login_required
 def get_user_chats():
-    """
-    Get all chats for the current user.
-    
-    Returns JSON:
-        - status: 'OK' on success, 'ERROR' on failure
-        - chats (list): List of chat objects with participants and last message
-    
-    Database: Queries Conversation, ConversationParticipant, Message tables
-    Side effects: Decrypts last message for preview (messages remain encrypted)
-    """
+    """Get all chats for the current user."""
     try:
         chat_ids = get_chatdb().getUserChats(session['username'])
         if chat_ids is None:
@@ -633,19 +523,7 @@ def get_user_chats():
 @app.route('/api/chat/<int:chat_id>', methods=['GET'])
 @login_required
 def get_chat(chat_id):
-    """
-    Get complete chat data by ID including all messages.
-    
-    Path params:
-        - chat_id (int): Chat ID to retrieve
-    
-    Returns JSON:
-        - status: 'OK' on success, 'ERROR' on failure
-        - chat (dict): Complete chat data with participants and messages
-    
-    Database: Queries Conversation, ConversationParticipant, Message tables
-    Access control: Verifies user is a participant in the chat
-    """
+    """Get complete chat data by ID including all messages."""
     try:
         user_chats = get_chatdb().getUserChats(session['username'])
         if chat_id not in user_chats:
@@ -664,19 +542,7 @@ def get_chat(chat_id):
 @app.route('/api/create_chat', methods=['POST'])
 @login_required
 def create_chat():
-    """
-    Create a new chat conversation.
-    
-    Request JSON:
-        - participants (list): List of usernames to include in chat
-    
-    Returns JSON:
-        - status: 'OK' on success, 'ERROR' on failure
-        - chat_id (int): ID of newly created chat
-    
-    Database: Creates entries in Conversation and ConversationParticipant tables
-    Side effects: Automatically adds current user to participants if not included
-    """
+    """Create a new chat conversation."""
     try:
         data = request.json
         participants = data.get('participants', [])
@@ -700,20 +566,7 @@ def create_chat():
 @app.route('/api/add_user_to_chat', methods=['POST'])
 @login_required
 def add_user_to_chat():
-    """
-    Add a user to an existing chat.
-    
-    Request JSON:
-        - chat_id (int): Chat ID to add user to
-        - username (str): Username to add
-    
-    Returns JSON:
-        - status: 'OK' on success, 'ERROR' on failure
-    
-    Database: Creates entry in ConversationParticipant table
-    WebSocket: Emits 'user_added' event to chat room
-    Access control: Verifies current user has access to the chat
-    """
+    """Add a user to an existing chat."""
     try:
         data = request.json
         chat_id = data.get('chat_id')
@@ -747,20 +600,7 @@ def add_user_to_chat():
 @app.route('/api/remove_user_from_chat', methods=['POST'])
 @login_required
 def remove_user_from_chat():
-    """
-    Remove a user from a group chat.
-    
-    Request JSON:
-        - chat_id (int): Chat ID to remove user from
-        - username (str): Username to remove (cannot remove self)
-    
-    Returns JSON:
-        - status: 'OK' on success, 'ERROR' on failure
-    
-    Database: Deletes entry from ConversationParticipant table
-    WebSocket: Emits 'user_removed' event to chat room
-    Access control: Verifies current user has access and isn't removing themselves
-    """
+    """Remove a user from a group chat."""
     try:
         data = request.json
         chat_id = data.get('chat_id')
@@ -797,20 +637,7 @@ def remove_user_from_chat():
 @app.route('/api/update_chat_name', methods=['POST'])
 @login_required
 def update_chat_name():
-    """
-    Update the display name of a group chat.
-    
-    Request JSON:
-        - chat_id (int): Chat ID to rename
-        - name (str): New name for the chat (empty string to clear)
-    
-    Returns JSON:
-        - status: 'OK' on success, 'ERROR' on failure
-    
-    Database: Updates name field in Conversation table
-    WebSocket: Emits 'chat_renamed' event to chat room
-    Access control: Verifies current user has access to the chat
-    """
+    """Update the display name of a group chat."""
     try:
         data = request.json
         chat_id = data.get('chat_id')
@@ -849,23 +676,7 @@ def update_chat_name():
 @login_required
 @limiter.limit("100 per minute")
 def send_message():
-    """
-    Send an encrypted message to a chat.
-    
-    Request JSON:
-        - chat_id (int): Chat ID to send message to
-        - encrypted_message (dict): Pre-encrypted message object
-        - message_counter (int): Message counter for E2E encryption
-    
-    Returns JSON:
-        - status: 'OK' on success, 'ERROR' on failure
-        - message: Description of result
-        - timestamp (int): Unix timestamp of message
-    
-    Database: Creates entry in Message table via appendMessage()
-    WebSocket: Emits 'new_message' event to chat room with encrypted message
-    Access control: Verifies user is a participant in the chat
-    """
+    """Send an encrypted message to a chat."""
     try:
         data = request.json
         chat_id = data.get('chat_id')
@@ -890,7 +701,6 @@ def send_message():
         if not get_chatdb().appendMessage(chat_id, session['username'], encrypted_msg_json, message_counter):
             return jsonify({'status': 'ERROR', 'message': 'Failed to save message'}), 500
         
-        participants = get_chatdb().getChatParticipants(chat_id)
         current_timestamp = get_utc_timestamp()
         
         socketio.emit(
@@ -920,15 +730,7 @@ def send_message():
 @app.route('/api/users', methods=['GET'])
 @login_required
 def get_all_users():
-    """
-    Get list of all usernames for autocomplete.
-    
-    Returns JSON:
-        - status: 'OK' on success, 'ERROR' on failure
-        - users (list): List of usernames (excluding current user)
-    
-    Database: Queries User table via getAllUsers()
-    """
+    """Get list of all usernames for autocomplete."""
     try:
         users = get_chatdb().getAllUsers()
         if users:
@@ -944,17 +746,7 @@ def get_all_users():
 @app.route('/update_timezone', methods=['POST'])
 @login_required
 def update_timezone():
-    """
-    Update user's timezone preference.
-    
-    Request JSON:
-        - timezone (str): User's timezone (e.g., 'America/New_York')
-    
-    Returns JSON:
-        - status: 'OK' on success, 'ERROR' on failure
-    
-    Database: Updates timezone field in User table
-    """
+    """Update user's timezone preference."""
     data = request.json
     timezone = data.get('timezone', 'UTC')
     try:
@@ -972,28 +764,14 @@ def update_timezone():
 @app.route('/chat')
 @login_required
 def chat_select():
-    """
-    Chat selection/list page.
-    
-    Template: chat_select.html
-    Template data: username
-    """
+    """Chat selection/list page."""
     return render_template('chat_select.html', username=session['username'])
 
 
 @app.route('/chat/<int:chat_id>')
 @login_required
 def chat_view(chat_id):
-    """
-    Individual chat conversation page.
-    
-    Path params:
-        - chat_id (int): Chat ID to view
-    
-    Template: chat.html or error.html
-    Template data: chat_data (full chat object), username, user_id
-    Access control: Verifies user is a participant in the chat
-    """
+    """Individual chat conversation page."""
     try:
         user_chats = get_chatdb().getUserChats(session['username'])
         if chat_id not in user_chats:
@@ -1019,23 +797,8 @@ def chat_view(chat_id):
 @app.route('/new_chat')
 @login_required
 def new_chat():
-    """
-    New chat creation page.
-    
-    Template: new_chat.html
-    Template data: username
-    """
+    """New chat creation page."""
     return render_template('new_chat.html', username=session['username'])
-
-
-@app.route('/sample_data')
-def sample_data():
-    """
-    Sample data generation page for testing.
-    
-    Template: sample_data.html
-    """
-    return render_template('sample_data.html')
 
 
 # ============================================================================
@@ -1044,15 +807,7 @@ def sample_data():
 
 @socketio.on('join_chat')
 def on_join_chat(data):
-    """
-    WebSocket handler for joining a chat room.
-    
-    Event data:
-        - chat_id (int): Chat ID to join
-    
-    Access control: Verifies user is logged in and has access to the chat
-    Side effects: Joins user to WebSocket room for chat
-    """
+    """WebSocket handler for joining a chat room."""
     if 'username' not in session:
         return
     
@@ -1072,11 +827,7 @@ def on_join_chat(data):
 
 @socketio.on('connect')
 def on_connect():
-    """
-    WebSocket handler for client connection.
-    
-    Side effects: Tracks active user and broadcasts online status
-    """
+    """WebSocket handler for client connection."""
     if 'username' in session:
         username = session['username']
         active_users[username] = request.sid
@@ -1086,11 +837,7 @@ def on_connect():
 
 @socketio.on('disconnect')
 def on_disconnect():
-    """
-    WebSocket handler for client disconnection.
-    
-    Side effects: Removes user from active tracking and broadcasts offline status
-    """
+    """WebSocket handler for client disconnection."""
     if 'username' in session:
         username = session['username']
         if username in active_users:
@@ -1105,14 +852,14 @@ def on_disconnect():
 
 @app.errorhandler(404)
 def not_found(error):
-    """
-    Handle 404 Not Found errors.
-    
-    Template: error.html
-    """
+    """Handle 404 Not Found errors."""
     logging.error(f"404 error: {error}")
     return render_template('error.html', message="Page not found"), 404
 
+
+# ============================================================================
+# MAIN ENTRY POINT
+# ============================================================================
 
 if __name__ == '__main__':
     socketio.run(app, debug=True, host='127.0.0.1', port=9090)

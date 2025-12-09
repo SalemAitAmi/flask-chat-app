@@ -3,9 +3,9 @@
  * @module test/tbgdh-tests
  */
 
-import { TBGDHTree, TBGDHNode, TBGDHGroupManager, ProxyBranchData, NodeType } from '../crypto/tbgdh.js';
-import { GroupChatCrypto } from '../crypto/group.js';
-import * as cryptoUtils from '../crypto/utils.js';
+import { TBGDHTree, TBGDHGroupManager } from '../../crypto/tbgdh.js';
+import { GroupChatCrypto } from '../../crypto/group.js';
+import * as cryptoUtils from '../../crypto/utils.js';
 import { x25519 } from '@noble/curves/ed25519';
 import * as ed25519 from '@noble/ed25519';
 import { sha512 } from '@noble/hashes/sha512';

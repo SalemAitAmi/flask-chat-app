@@ -3,8 +3,8 @@
  * @module test/direct-chat-tests
  */
 
-import { DirectChatCrypto } from '../crypto/direct.js';
-import * as cryptoUtils from '../crypto/utils.js';
+import { DirectChatCrypto } from '../../crypto/direct.js';
+import * as cryptoUtils from '../../crypto/utils.js';
 
 /**
  * Test direct chat encryption and decryption.

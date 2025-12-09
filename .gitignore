@@ -17,3 +17,7 @@ package-lock.json
 
 # Log
 app.log
+
+# Test results
+test-results/
+playwright-report/

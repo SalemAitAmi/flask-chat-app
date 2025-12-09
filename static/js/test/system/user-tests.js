@@ -3,8 +3,8 @@
  * @module test/user-tests
  */
 
-import * as cryptoUtils from '../crypto/utils.js';
-import { preKeyWorkerManager } from '../crypto/prekey-worker-manager.js';
+import * as cryptoUtils from '../../crypto/utils.js';
+import { preKeyWorkerManager } from '../../crypto/prekey-worker-manager.js';
 
 const TEST_USERS = [
     { username: 'Alice', password: 'alice123', e2ePassphrase: 'password123' },

@@ -3,7 +3,7 @@
  * @module test/prekey-tests
  */
 
-import * as cryptoUtils from '../crypto/utils.js';
+import * as cryptoUtils from '../../crypto/utils.js';
 import * as ed25519 from '@noble/ed25519';
 import { sha512 } from '@noble/hashes/sha512';
 
@@ -260,13 +260,13 @@ export async function testPublicKeyBundleWithPreKeys() {
             results.errors.push('Incomplete signed pre-key in bundle');
         }
         
-        // Check one-time pre-keys
-        if (bundle.one_time_pre_keys && bundle.one_time_pre_keys.length === 100) {
+        // Check one-time pre-keys - should match PREKEY_CONFIG.INITIAL_ONETIME_KEYS (10)
+        if (bundle.one_time_pre_keys && bundle.one_time_pre_keys.length === 10) {
             results.passed++;
-            console.log('✓ One-time pre-keys present (100 keys)');
+            console.log('✓ One-time pre-keys present (10 keys)');
         } else {
             results.failed++;
-            results.errors.push('Incorrect number of one-time pre-keys');
+            results.errors.push(`Incorrect number of one-time pre-keys (expected 10, got ${bundle.one_time_pre_keys ? bundle.one_time_pre_keys.length : 'null'})`);
         }
         
         // Verify all one-time keys have required fields
