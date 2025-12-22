@@ -3,7 +3,7 @@
  * @module test/tbgdh-tests
  */
 
-import { TBGDHTree, TBGDHGroupManager } from '../../crypto/tbgdh.js';
+import { TBGDHTree, TBGDHGroupManager, NodeType } from '../../crypto/tbgdh.js';
 import { GroupChatCrypto } from '../../crypto/group.js';
 import * as cryptoUtils from '../../crypto/utils.js';
 import { x25519 } from '@noble/curves/ed25519';
@@ -868,6 +868,516 @@ export async function testSignedPreKeySignature() {
         } else {
             results.failed++;
             results.errors.push('Wrong public key was incorrectly accepted');
+        }
+
+    } catch (error) {
+        results.failed++;
+        results.errors.push(`Test error: ${error.message}`);
+        console.error('✗ Test error:', error);
+    }
+
+    return results;
+}
+
+/**
+ * Test group creation with offline members (proxy branches).
+ * This is the critical test for the "Crypto not initialized" scenario.
+ */
+export async function testGroupCreationWithOfflineMembers() {
+    const results = {
+        name: 'TBGDH Group Creation with Offline Members',
+        passed: 0,
+        failed: 0,
+        errors: []
+    };
+
+    try {
+        // Alice is the creator (online), Bob and Charlie are offline
+        const alice = generateTestMember('alice');
+        const bob = generateTestMember('bob');
+        const charlie = generateTestMember('charlie');
+
+        // Generate pre-key bundles for Bob and Charlie (as if fetched from server)
+        const bobPreKey = generateProperPreKeyBundle(bob);
+        const charliePreKey = generateProperPreKeyBundle(charlie);
+
+        // Create members list - Alice has her private key, Bob and Charlie are public-key only
+        const members = [
+            alice, // Has privateKey
+            { id: 'bob', publicKey: bob.publicKey, privateKey: null },
+            { id: 'charlie', publicKey: charlie.publicKey, privateKey: null }
+        ];
+
+        const tree = new TBGDHTree('offline-test');
+        tree.buildTree(members, 'alice');
+
+        console.log('Before proxy creation:', tree.getTreeSummary());
+
+        // Before proxies - check tree state
+        // Note: The tree might actually compute a partial secret if Alice's branch
+        // can be computed. The key test is whether it works AFTER proxy creation.
+        const hasSecretBefore = tree.getGroupSecret() !== null;
+        console.log(`Tree has secret before proxy creation: ${hasSecretBefore}`);
+        
+        // This is informational - the real test is that it works after proxies
+        results.passed++;
+        console.log('✓ Tree built with mixed online/offline members');
+
+        // Create proxy branches for offline members
+        await tree.createProxyBranch('bob', bobPreKey.bundle, alice.privateKey);
+        await tree.createProxyBranch('charlie', charliePreKey.bundle, alice.privateKey);
+
+        console.log('After proxy creation:', tree.getTreeSummary());
+
+        // CRITICAL TEST: After creating proxies, creator should be able to compute group secret
+        if (tree.getGroupSecret()) {
+            results.passed++;
+            console.log('✓ Creator can compute group secret after proxy creation');
+        } else {
+            results.failed++;
+            results.errors.push('Creator should be able to compute group secret after proxy creation');
+        }
+
+        // Verify proxy count
+        if (tree.proxyBranches.size === 2) {
+            results.passed++;
+            console.log('✓ Correct number of proxy branches created');
+        } else {
+            results.failed++;
+            results.errors.push(`Expected 2 proxy branches, got ${tree.proxyBranches.size}`);
+        }
+
+        // Verify creator can encrypt a message
+        const manager = new TBGDHGroupManager();
+        manager.trees.set('offline-test', tree);
+
+        try {
+            const encrypted = manager.encryptGroupMessage('offline-test', 'Test message', 1);
+            if (encrypted.ciphertext && encrypted.nonce) {
+                results.passed++;
+                console.log('✓ Creator can encrypt messages after proxy creation');
+            } else {
+                results.failed++;
+                results.errors.push('Encryption returned invalid result');
+            }
+        } catch (error) {
+            results.failed++;
+            results.errors.push(`Creator encryption failed: ${error.message}`);
+        }
+
+        // Test that offline member (Bob) can join and decrypt
+        // Simulate Bob receiving the tree state and verifying his proxy
+        const serializedTree = tree.serialize(true); // Include private keys for full state
+        const bobTree = TBGDHTree.deserialize(serializedTree);
+
+        // Bob verifies and integrates his proxy
+        const bobProxy = tree.proxyBranches.get('bob');
+        if (!bobProxy) {
+            results.failed++;
+            results.errors.push('Bob proxy not found');
+            return results;
+        }
+
+        try {
+            const branchKey = bobTree.verifyAndIntegrateProxy(bobProxy, {
+                identityPrivate: bob.privateKey,
+                signedPreKeyPrivate: bobPreKey.privateKeys.signedPreKey,
+                oneTimePreKeyPrivate: bobPreKey.privateKeys.oneTimePreKey
+            });
+
+            if (branchKey && branchKey.length === 32) {
+                results.passed++;
+                console.log('✓ Bob successfully verified and decrypted his proxy branch');
+
+                // Update Bob's leaf with his real key
+                const bobLeaf = bobTree.leaves.get('bob');
+                if (bobLeaf) {
+                    bobLeaf.privateKey = branchKey;
+                    bobLeaf.type = NodeType.LEAF;
+                    bobTree._recomputePathToRoot(bobLeaf);
+                    bobTree.proxyBranches.delete('bob');
+                }
+            } else {
+                results.failed++;
+                results.errors.push('Bob failed to decrypt proxy branch');
+            }
+        } catch (error) {
+            results.failed++;
+            results.errors.push(`Bob proxy verification failed: ${error.message}`);
+        }
+
+    } catch (error) {
+        results.failed++;
+        results.errors.push(`Test error: ${error.message}`);
+        console.error('✗ Test error:', error);
+    }
+
+    return results;
+}
+
+/**
+ * Test that all group members compute the same group secret.
+ */
+export async function testGroupSecretConsistency() {
+    const results = {
+        name: 'TBGDH Group Secret Consistency',
+        passed: 0,
+        failed: 0,
+        errors: []
+    };
+
+    try {
+        // Create 3 members, all online (have all keys)
+        const alice = generateTestMember('alice');
+        const bob = generateTestMember('bob');
+        const charlie = generateTestMember('charlie');
+
+        // Alice creates the group
+        const aliceTree = new TBGDHTree('consistency-test');
+        aliceTree.buildTree([alice, bob, charlie], 'alice');
+
+        const aliceSecret = aliceTree.getGroupSecret();
+        if (!aliceSecret) {
+            results.failed++;
+            results.errors.push('Alice failed to compute group secret');
+            return results;
+        }
+        results.passed++;
+        console.log('✓ Alice computed group secret');
+
+        // Bob joins - simulate receiving tree state
+        // In real scenario, Bob would receive serialized tree and add his private key
+        const bobTree = new TBGDHTree('consistency-test');
+        bobTree.buildTree([alice, bob, charlie], 'bob');
+
+        const bobSecret = bobTree.getGroupSecret();
+        if (!bobSecret) {
+            results.failed++;
+            results.errors.push('Bob failed to compute group secret');
+            return results;
+        }
+        results.passed++;
+        console.log('✓ Bob computed group secret');
+
+        // Charlie joins
+        const charlieTree = new TBGDHTree('consistency-test');
+        charlieTree.buildTree([alice, bob, charlie], 'charlie');
+
+        const charlieSecret = charlieTree.getGroupSecret();
+        if (!charlieSecret) {
+            results.failed++;
+            results.errors.push('Charlie failed to compute group secret');
+            return results;
+        }
+        results.passed++;
+        console.log('✓ Charlie computed group secret');
+
+        // All secrets should match
+        const aliceSecretHex = bytesToHex(aliceSecret);
+        const bobSecretHex = bytesToHex(bobSecret);
+        const charlieSecretHex = bytesToHex(charlieSecret);
+
+        if (aliceSecretHex === bobSecretHex && bobSecretHex === charlieSecretHex) {
+            results.passed++;
+            console.log('✓ All members computed identical group secrets');
+        } else {
+            results.failed++;
+            results.errors.push('Group secrets do not match across members');
+            console.log('Alice secret:', aliceSecretHex.substring(0, 16) + '...');
+            console.log('Bob secret:', bobSecretHex.substring(0, 16) + '...');
+            console.log('Charlie secret:', charlieSecretHex.substring(0, 16) + '...');
+        }
+
+        // Test cross-decryption: Alice encrypts, Bob decrypts
+        const aliceManager = new TBGDHGroupManager();
+        aliceManager.trees.set('consistency-test', aliceTree);
+
+        const bobManager = new TBGDHGroupManager();
+        bobManager.trees.set('consistency-test', bobTree);
+
+        const testMessage = 'Hello from Alice!';
+        const encrypted = aliceManager.encryptGroupMessage('consistency-test', testMessage, 1);
+
+        try {
+            const decrypted = bobManager.decryptGroupMessage(encrypted);
+            if (decrypted === testMessage) {
+                results.passed++;
+                console.log('✓ Bob successfully decrypted Alice\'s message');
+            } else {
+                results.failed++;
+                results.errors.push(`Decryption mismatch: expected "${testMessage}", got "${decrypted}"`);
+            }
+        } catch (error) {
+            results.failed++;
+            results.errors.push(`Bob failed to decrypt: ${error.message}`);
+        }
+
+    } catch (error) {
+        results.failed++;
+        results.errors.push(`Test error: ${error.message}`);
+        console.error('✗ Test error:', error);
+    }
+
+    return results;
+}
+
+/**
+ * Test message encryption/decryption with proxy members who later come online.
+ */
+export async function testProxyMemberMessageFlow() {
+    const results = {
+        name: 'TBGDH Proxy Member Message Flow',
+        passed: 0,
+        failed: 0,
+        errors: []
+    };
+
+    try {
+        const alice = generateTestMember('alice');
+        const bob = generateTestMember('bob');
+        const bobPreKey = generateProperPreKeyBundle(bob);
+
+        // Alice creates group with Bob offline
+        const aliceTree = new TBGDHTree('proxy-msg-test');
+        aliceTree.buildTree([
+            alice,
+            { id: 'bob', publicKey: bob.publicKey, privateKey: null }
+        ], 'alice');
+
+        // Create proxy for Bob
+        await aliceTree.createProxyBranch('bob', bobPreKey.bundle, alice.privateKey);
+
+        console.log('Alice tree after proxy:', aliceTree.getTreeSummary());
+
+        // Alice should be able to encrypt
+        const aliceManager = new TBGDHGroupManager();
+        aliceManager.trees.set('proxy-msg-test', aliceTree);
+
+        const message1 = 'Hello Bob (you are offline)!';
+        let encrypted1;
+        try {
+            encrypted1 = aliceManager.encryptGroupMessage('proxy-msg-test', message1, 1);
+            results.passed++;
+            console.log('✓ Alice encrypted message while Bob is offline');
+        } catch (error) {
+            results.failed++;
+            results.errors.push(`Alice encryption failed: ${error.message}`);
+            return results;
+        }
+
+        // Now Bob comes online and receives the tree state
+        // Serialize with private keys so Bob's tree has the proxy data
+        const treeState = aliceTree.serialize(true);
+        const bobTree = TBGDHTree.deserialize(treeState);
+
+        // Bob verifies his proxy
+        const bobProxy = aliceTree.proxyBranches.get('bob');
+        if (!bobProxy) {
+            results.failed++;
+            results.errors.push('Bob proxy not found in Alice tree');
+            return results;
+        }
+
+        let branchKey;
+        try {
+            branchKey = bobTree.verifyAndIntegrateProxy(bobProxy, {
+                identityPrivate: bob.privateKey,
+                signedPreKeyPrivate: bobPreKey.privateKeys.signedPreKey,
+                oneTimePreKeyPrivate: bobPreKey.privateKeys.oneTimePreKey
+            });
+        } catch (error) {
+            results.failed++;
+            results.errors.push(`Bob proxy verification failed: ${error.message}`);
+            return results;
+        }
+
+        // Update Bob's leaf
+        const bobLeaf = bobTree.leaves.get('bob');
+        if (!bobLeaf) {
+            results.failed++;
+            results.errors.push('Bob leaf not found in deserialized tree');
+            return results;
+        }
+
+        bobLeaf.privateKey = branchKey;
+        bobLeaf.type = NodeType.LEAF;
+        bobTree._recomputePathToRoot(bobLeaf);
+        bobTree.proxyBranches.delete('bob');
+
+        console.log('Bob tree after integration:', bobTree.getTreeSummary());
+
+        // Bob should now have group secret
+        if (bobTree.getGroupSecret()) {
+            results.passed++;
+            console.log('✓ Bob computed group secret after integration');
+        } else {
+            results.failed++;
+            results.errors.push('Bob could not compute group secret');
+            return results;
+        }
+
+        // Bob decrypts Alice's message
+        const bobManager = new TBGDHGroupManager();
+        bobManager.trees.set('proxy-msg-test', bobTree);
+
+        try {
+            const decrypted1 = bobManager.decryptGroupMessage(encrypted1);
+            if (decrypted1 === message1) {
+                results.passed++;
+                console.log('✓ Bob decrypted Alice\'s message after coming online');
+            } else {
+                results.failed++;
+                results.errors.push(`Decryption mismatch: ${decrypted1}`);
+            }
+        } catch (error) {
+            results.failed++;
+            results.errors.push(`Bob decryption failed: ${error.message}`);
+        }
+
+        // Bob can now send messages too
+        const message2 = 'Hi Alice, I am online now!';
+        try {
+            const encrypted2 = bobManager.encryptGroupMessage('proxy-msg-test', message2, 2);
+            const decrypted2 = aliceManager.decryptGroupMessage(encrypted2);
+            if (decrypted2 === message2) {
+                results.passed++;
+                console.log('✓ Alice decrypted Bob\'s message');
+            } else {
+                results.failed++;
+                results.errors.push(`Alice decryption mismatch: ${decrypted2}`);
+            }
+        } catch (error) {
+            results.failed++;
+            results.errors.push(`Bob->Alice message flow failed: ${error.message}`);
+        }
+
+    } catch (error) {
+        results.failed++;
+        results.errors.push(`Test error: ${error.message}`);
+        console.error('✗ Test error:', error);
+    }
+
+    return results;
+}
+
+/**
+ * Test larger group with multiple proxy members.
+ */
+export async function testLargeGroupWithProxies() {
+    const results = {
+        name: 'TBGDH Large Group with Proxies',
+        passed: 0,
+        failed: 0,
+        errors: []
+    };
+
+    try {
+        // Create 5 members: Alice online, 4 others offline
+        const alice = generateTestMember('alice');
+        const members = [alice];
+        const preKeyBundles = new Map();
+        const offlineMembers = new Map();
+
+        for (let i = 0; i < 4; i++) {
+            const memberId = `member${i}`;
+            const member = generateTestMember(memberId);
+            const preKey = generateProperPreKeyBundle(member);
+            members.push({ id: memberId, publicKey: member.publicKey, privateKey: null });
+            preKeyBundles.set(memberId, preKey);
+            offlineMembers.set(memberId, member);
+        }
+
+        const tree = new TBGDHTree('large-group-test');
+        tree.buildTree(members, 'alice');
+
+        console.log('Before proxies:', tree.getTreeSummary());
+
+        // Create proxies for all offline members
+        for (const [memberId, preKey] of preKeyBundles) {
+            await tree.createProxyBranch(memberId, preKey.bundle, alice.privateKey);
+        }
+
+        console.log('After proxies:', tree.getTreeSummary());
+
+        // Alice should have group secret
+        if (tree.getGroupSecret()) {
+            results.passed++;
+            console.log('✓ Creator has group secret with 4 proxy members');
+        } else {
+            results.failed++;
+            results.errors.push('Creator should have group secret');
+            return results;
+        }
+
+        // Verify encryption works
+        const manager = new TBGDHGroupManager();
+        manager.trees.set('large-group-test', tree);
+
+        try {
+            const encrypted = manager.encryptGroupMessage('large-group-test', 'Hello everyone!', 1);
+            results.passed++;
+            console.log('✓ Creator can encrypt in large group');
+
+            // Verify message can be decrypted by creator
+            const decrypted = manager.decryptGroupMessage(encrypted);
+            if (decrypted === 'Hello everyone!') {
+                results.passed++;
+                console.log('✓ Creator can decrypt own message');
+            } else {
+                results.failed++;
+                results.errors.push('Self-decryption failed');
+            }
+        } catch (error) {
+            results.failed++;
+            results.errors.push(`Large group encryption failed: ${error.message}`);
+        }
+
+        // Test one member coming online
+        const member0Id = 'member0';
+        const member0PreKey = preKeyBundles.get(member0Id);
+        const member0 = offlineMembers.get(member0Id);
+
+        // Serialize with private keys for proper tree state
+        const treeState = tree.serialize(true);
+        const member0Tree = TBGDHTree.deserialize(treeState);
+
+        const proxy = tree.proxyBranches.get(member0Id);
+        if (!proxy) {
+            results.failed++;
+            results.errors.push('Member0 proxy not found');
+            return results;
+        }
+
+        let branchKey;
+        try {
+            branchKey = member0Tree.verifyAndIntegrateProxy(proxy, {
+                identityPrivate: member0.privateKey,
+                signedPreKeyPrivate: member0PreKey.privateKeys.signedPreKey,
+                oneTimePreKeyPrivate: member0PreKey.privateKeys.oneTimePreKey
+            });
+        } catch (error) {
+            results.failed++;
+            results.errors.push(`Member0 proxy verification failed: ${error.message}`);
+            return results;
+        }
+
+        const member0Leaf = member0Tree.leaves.get(member0Id);
+        if (!member0Leaf) {
+            results.failed++;
+            results.errors.push('Member0 leaf not found');
+            return results;
+        }
+
+        member0Leaf.privateKey = branchKey;
+        member0Leaf.type = NodeType.LEAF;
+        member0Tree._recomputePathToRoot(member0Leaf);
+
+        if (member0Tree.getGroupSecret()) {
+            results.passed++;
+            console.log('✓ Member0 computed group secret after joining');
+        } else {
+            results.failed++;
+            results.errors.push('Member0 could not compute group secret');
         }
 
     } catch (error) {

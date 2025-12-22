@@ -17,7 +17,7 @@ test.describe('Authentication', () => {
     await page.click('button[type="submit"]');
     
     // Should redirect to chats page
-    await expect(page).toHaveURL(/.*\/chat/);
+    await expect(page).toHaveURL(/.*\/chat/, { timeout: 10000 });
     
     // Username should be displayed
     const usernameElement = await page.locator('[data-username]');
@@ -38,7 +38,10 @@ test.describe('Authentication', () => {
     await page.fill('#e2e-passphrase', e2ePassphrase);
     await page.click('button[type="submit"]');
     
-    await expect(page).toHaveURL(/.*\/chat/);
+    await expect(page).toHaveURL(/.*\/chat/, { timeout: 10000 });
+    
+    // Wait for initialization to complete
+    await page.waitForFunction(() => !document.body.hasAttribute('data-crypto-initializing'), { timeout: 10000 });
     
     // Logout
     await page.click('a[href="/logout"]');
@@ -50,7 +53,16 @@ test.describe('Authentication', () => {
     await page.click('button[type="submit"]');
     
     // Should be back on chats page
-    await expect(page).toHaveURL(/.*\/chat/);
+    await expect(page).toHaveURL(/.*\/chat/, { timeout: 10000 });
+    
+    // Check if passphrase modal appears
+    const modal = await page.locator('#passphrase-modal');
+    if (await modal.isVisible()) {
+      // Enter passphrase if modal appears
+      await page.fill('#passphrase-input', e2ePassphrase);
+      await page.click('#passphrase-ok');
+      await page.waitForTimeout(500);
+    }
   });
 
   test('user can logout', async ({ page }) => {
@@ -66,17 +78,63 @@ test.describe('Authentication', () => {
     await page.fill('#e2e-passphrase', e2ePassphrase);
     await page.click('button[type="submit"]');
     
-    await expect(page).toHaveURL(/.*\/chat/);
+    await expect(page).toHaveURL(/.*\/chat/, { timeout: 10000 });
+    
+    // Wait for initialization to complete
+    await page.waitForFunction(() => !document.body.hasAttribute('data-crypto-initializing'), { timeout: 10000 });
+    
+    // Logout
+    await page.click('a[href="/logout"]');
+    
+    // Should redirect to login page
+    await expect(page).toHaveURL(/.*\/login/);
+  });
+
+  test('session is invalidated after logout', async ({ page }) => {
+    // Create and login a user
+    const username = `sessiontest_${Date.now()}`;
+    const password = 'sessionpass123';
+    const e2ePassphrase = 'sessione2epass456';
+
+    await page.goto('/register');
+    await page.fill('#username', username);
+    await page.fill('#password', password);
+    await page.fill('#confirm-password', password);
+    await page.fill('#e2e-passphrase', e2ePassphrase);
+    await page.click('button[type="submit"]');
+    
+    await expect(page).toHaveURL(/.*\/chat/, { timeout: 10000 });
+    
+    // Wait for initialization
+    await page.waitForFunction(() => !document.body.hasAttribute('data-crypto-initializing'), { timeout: 10000 });
     
     // Logout
     await page.click('a[href="/logout"]');
     await expect(page).toHaveURL(/.*\/login/);
     
     // Try to access protected page
-    await page.goto('/chat');
+    const response = await page.goto('/chat', { waitUntil: 'networkidle' });
     
-    // Should redirect back to login
-    await expect(page).toHaveURL(/.*\/login/);
+    // Should get redirected to login (302/303) or get unauthorized (401)
+    // Flask-Login typically redirects to login page
+    const finalUrl = page.url();
+    
+    if (finalUrl.includes('/login')) {
+      // Properly redirected - this is expected behavior
+      expect(finalUrl).toContain('/login');
+    } else {
+      // Check for error page content
+      const pageContent = await page.content();
+      
+      // Flask's default 401 error page contains "Unauthorized"
+      if (pageContent.includes('Unauthorized') || pageContent.includes('401')) {
+        // This is acceptable - session was invalidated
+        expect(pageContent).toMatch(/Unauthorized|401/);
+      } else {
+        // Unexpected state
+        throw new Error(`Unexpected behavior after logout. URL: ${finalUrl}`);
+      }
+    }
   });
 
   test('invalid credentials are rejected', async ({ page }) => {

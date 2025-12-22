@@ -5,6 +5,7 @@
 
 import { showMessage } from './utils.js';
 import { cryptoManager } from '../crypto/crypto-manager.js';
+import * as cryptoUtils from '../crypto/utils.js';
 
 /**
  * Initialize new chat form.
@@ -15,7 +16,55 @@ export function initNewChatForm() {
     const newChatForm = document.getElementById('new-chat-form');
     if (!newChatForm) return;
 
+    // Ensure crypto is initialized before allowing chat creation
+    initializeCryptoForNewChat();
     setupNewChatForm();
+}
+
+/**
+ * Initialize crypto manager if not already initialized.
+ */
+async function initializeCryptoForNewChat() {
+    // Check if crypto is already initialized
+    if (cryptoManager.isInitialized()) {
+        console.log('[NewChat] Crypto already initialized');
+        return true;
+    }
+    
+    // Get username from session or page data
+    const usernameElement = document.querySelector('[data-username]');
+    let username = usernameElement?.dataset?.username;
+    
+    // If not found in data attribute, try to get from page context
+    if (!username) {
+        // Try fetching from server
+        try {
+            const response = await fetch('/api/current_user');
+            if (response.ok) {
+                const data = await response.json();
+                if (data.status === 'OK' && data.username) {
+                    username = data.username;
+                }
+            }
+        } catch (e) {
+            console.error('[NewChat] Failed to get current user:', e);
+        }
+    }
+    
+    if (!username) {
+        console.error('[NewChat] Cannot initialize crypto: no username available');
+        return false;
+    }
+    
+    console.log('[NewChat] Initializing crypto for user:', username);
+    const success = await cryptoManager.initialize(username);
+    
+    if (!success) {
+        console.error('[NewChat] Crypto initialization failed');
+        showMessage('Encryption setup failed. Please refresh the page.', true);
+    }
+    
+    return success;
 }
 
 function setupNewChatForm() {
@@ -106,6 +155,15 @@ function setupNewChatForm() {
         submitBtn.textContent = 'Creating...';
         
         try {
+            // Ensure crypto is initialized before creating chat
+            if (!cryptoManager.isInitialized()) {
+                console.log('[NewChat] Crypto not initialized, initializing now...');
+                const cryptoReady = await initializeCryptoForNewChat();
+                if (!cryptoReady) {
+                    throw new Error('Failed to initialize encryption. Please refresh the page and try again.');
+                }
+            }
+            
             const isGroupChat = selectedRecipients.length > 1;
             console.log(`[NewChat] Creating ${isGroupChat ? 'group' : 'direct'} chat with:`, selectedRecipients);
             
@@ -128,6 +186,11 @@ function setupNewChatForm() {
  */
 async function createChat(participantUsernames, isGroupChat = false) {
     console.log(`[NewChat] Creating ${isGroupChat ? 'group' : 'direct'} chat with participants:`, participantUsernames);
+    
+    // Double-check crypto initialization
+    if (!cryptoManager.isInitialized()) {
+        throw new Error('Crypto not initialized');
+    }
     
     try {
         // Create the chat on server
@@ -174,7 +237,13 @@ async function initializeGroupChatEncryption(chatId, participantUsernames) {
     const myKeyPair = cryptoManager.getKeyPair();
     
     if (!myKeyPair) {
-        throw new Error('Crypto not initialized');
+        console.error('[NewChat] No key pair available');
+        throw new Error('Crypto not initialized - no key pair');
+    }
+    
+    if (!currentUsername) {
+        console.error('[NewChat] No username available');
+        throw new Error('Crypto not initialized - no username');
     }
     
     // Fetch public key bundles for all participants
@@ -257,6 +326,3 @@ async function uploadGroupTreeState(chatId, treeState) {
         console.error('[NewChat] Error uploading tree state:', error);
     }
 }
-
-// Import cryptoUtils for hex conversion
-import * as cryptoUtils from '../crypto/utils.js';

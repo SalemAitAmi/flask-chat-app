@@ -462,3 +462,7 @@ function createCryptoManager() {
 }
 
 export const cryptoManager = createCryptoManager();
+
+if (typeof window !== 'undefined') {
+    window.cryptoManager = cryptoManager;
+}

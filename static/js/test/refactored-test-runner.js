@@ -3,9 +3,9 @@
  * @module test/refactored-test-runner
  */
 
-import { testUserRegistration, testUserLogin, testE2EKeyRetrieval } from './user-tests.js';
-import { testDirectChatEncryption, testPassphraseValidation, testMultipleMessageExchange } from './direct-chat-tests.js';
-import { testPreKeyGeneration, testSignedPreKeyVerification, testPreKeyStorage, testPublicKeyBundleWithPreKeys } from './prekey-tests.js';
+import { testUserRegistration, testUserLogin, testE2EKeyRetrieval } from './system/user-tests.js';
+import { testDirectChatEncryption, testPassphraseValidation, testMultipleMessageExchange } from './system/direct-chat-tests.js';
+import { testPreKeyGeneration, testSignedPreKeyVerification, testPreKeyStorage, testPublicKeyBundleWithPreKeys } from './system/prekey-tests.js';
 import { 
     testTreeConstruction, 
     testDHKeyComputation, 
@@ -15,9 +15,13 @@ import {
     testTreeSerialization,
     testGroupChatCryptoIntegration,
     testVersionSynchronization,
-    testSignedPreKeySignature
-} from './tbgdh-tests.js';
-import { runAllPerformanceProfiles } from './performance-tests.js';
+    testSignedPreKeySignature,
+    testGroupCreationWithOfflineMembers,
+    testGroupSecretConsistency,
+    testProxyMemberMessageFlow,
+    testLargeGroupWithProxies
+} from './system/tbgdh-tests.js';
+import { runAllPerformanceProfiles } from './system/performance-tests.js';
 
 /**
  * Enhanced test result formatter
@@ -193,7 +197,11 @@ export class RefactoredTestRunner {
             { name: 'TBGDH Message Encryption', fn: testGroupMessageEncryption },
             { name: 'TBGDH Tree Serialization', fn: testTreeSerialization },
             { name: 'GroupChatCrypto Integration', fn: testGroupChatCryptoIntegration },
-            { name: 'TBGDH Version Synchronization', fn: testVersionSynchronization }
+            { name: 'TBGDH Version Synchronization', fn: testVersionSynchronization },
+            { name: 'TBGDH Group Creation with Offline Members', fn: testGroupCreationWithOfflineMembers },
+            { name: 'TBGDH Group Secret Consistency', fn: testGroupSecretConsistency },
+            { name: 'TBGDH Proxy Member Message Flow', fn: testProxyMemberMessageFlow },
+            { name: 'TBGDH Large Group with Proxies', fn: testLargeGroupWithProxies },
         ];
         
         const allResults = [];

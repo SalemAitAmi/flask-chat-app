@@ -562,16 +562,19 @@ export class TBGDHTree {
         if (leaf) {
             proxy.pathToRoot = this._getPathToRoot(leaf);
             
-            // Update leaf node with proxy public key
+            // CRITICAL FIX: Set both public AND private key on the leaf
+            // The creator needs the private key to compute internal nodes
+            // The target will later decrypt and get the same branch key
             const branchPublicKey = x25519.getPublicKey(branchKey);
-            leaf.publicKey = branchPublicKey;
+            leaf.publicKey = new Uint8Array(branchPublicKey);
+            leaf.privateKey = new Uint8Array(branchKey); // Creator keeps this for tree computation
             leaf.type = NodeType.PROXY;
             leaf.proxyData = proxy.serialize();
         }
 
         this.proxyBranches.set(memberId, proxy);
 
-        // Recompute affected internal nodes
+        // Recompute affected internal nodes - now this should work since leaf has privateKey
         this._recomputePathToRoot(leaf);
 
         return proxy;

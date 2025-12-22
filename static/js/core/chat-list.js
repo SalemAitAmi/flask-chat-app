@@ -43,6 +43,12 @@ export function initChatListPage() {
     console.log('[ChatList] Initializing for user:', username);
     appState.setCurrentUser(username);
     
+    // Disable interactive buttons during initialization
+    setButtonsDisabled(true);
+    
+    // Set data attribute for test synchronization
+    document.body.setAttribute('data-crypto-initializing', 'true');
+    
     // Check for pending pre-key generation and show banner if needed
     const hasPendingGeneration = sessionStorage.getItem('pending_prekey_generation') !== null;
     if (hasPendingGeneration) {
@@ -53,6 +59,50 @@ export function initChatListPage() {
     
     // Initialize crypto and load chats
     initializeChatListAsync(username);
+}
+
+/**
+ * Check if crypto is fully initialized and ready.
+ * This is the primary method tests should use to determine readiness.
+ */
+export function isCryptoReady() {
+    return cryptoManager.isInitialized() && 
+           !document.body.hasAttribute('data-crypto-initializing') &&
+           !preKeyOperationInProgress;
+}
+
+/**
+ * Enable or disable interactive buttons with visual feedback.
+ */
+function setButtonsDisabled(disabled) {
+    // Find all "New Chat" buttons (there might be multiple)
+    const newChatLinks = document.querySelectorAll('a[href="/new_chat"]');
+    const logoutLink = document.querySelector('a[href="/logout"]');
+    
+    newChatLinks.forEach(newChatLink => {
+        if (disabled) {
+            newChatLink.classList.add('opacity-50', 'pointer-events-none', 'cursor-not-allowed');
+            newChatLink.classList.remove('hover:bg-blue-600');
+            // Add a data attribute for testing
+            newChatLink.setAttribute('data-disabled', 'true');
+        } else {
+            newChatLink.classList.remove('opacity-50', 'pointer-events-none', 'cursor-not-allowed');
+            newChatLink.classList.add('hover:bg-blue-600');
+            newChatLink.removeAttribute('data-disabled');
+        }
+    });
+    
+    if (logoutLink) {
+        if (disabled) {
+            logoutLink.classList.add('opacity-50', 'pointer-events-none', 'cursor-not-allowed');
+            logoutLink.classList.remove('hover:bg-gray-700');
+            logoutLink.setAttribute('data-disabled', 'true');
+        } else {
+            logoutLink.classList.remove('opacity-50', 'pointer-events-none', 'cursor-not-allowed');
+            logoutLink.classList.add('hover:bg-gray-700');
+            logoutLink.removeAttribute('data-disabled');
+        }
+    }
 }
 
 /**
@@ -70,13 +120,14 @@ async function initializeChatListAsync(username) {
         }
         
         // Process pending generation in background (don't await, but track completion)
-        let pendingGenerationPromise = null;
+        let pendingGenerationComplete = false;
         if (hasPendingGeneration) {
-            pendingGenerationPromise = processPendingPreKeyGeneration()
+            processPendingPreKeyGeneration()
                 .then(success => {
                     preKeyGenerationStatus.inProgress = false;
                     preKeyGenerationStatus.completed = success;
                     preKeyOperationInProgress = false;
+                    pendingGenerationComplete = true;
                     
                     if (!success) {
                         preKeyGenerationStatus.error = 'Pre-key generation may have failed. Keys will be regenerated on next login.';
@@ -87,7 +138,16 @@ async function initializeChatListAsync(username) {
                     if (success) {
                         setTimeout(() => {
                             hidePreKeyBanner();
+                            // Enable buttons if crypto is also done
+                            if (cryptoManager.isInitialized()) {
+                                setButtonsDisabled(false);
+                            }
                         }, 3000);
+                    } else {
+                        // Enable buttons on error
+                        if (cryptoManager.isInitialized()) {
+                            setButtonsDisabled(false);
+                        }
                     }
                     
                     return success;
@@ -97,7 +157,13 @@ async function initializeChatListAsync(username) {
                     preKeyGenerationStatus.inProgress = false;
                     preKeyGenerationStatus.error = error.message;
                     preKeyOperationInProgress = false;
+                    pendingGenerationComplete = true;
                     updatePreKeyBanner();
+                    
+                    // Enable buttons on error
+                    if (cryptoManager.isInitialized()) {
+                        setButtonsDisabled(false);
+                    }
                     return false;
                 });
         }
@@ -133,13 +199,35 @@ async function initializeChatListAsync(username) {
                     }
                 }, 500);
             }
+            
+            // Wait for pending generation to complete before enabling buttons
+            if (hasPendingGeneration) {
+                // Poll for completion (max 10 seconds)
+                let pollCount = 0;
+                const pollInterval = setInterval(() => {
+                    pollCount++;
+                    if (pendingGenerationComplete || pollCount > 20) {
+                        clearInterval(pollInterval);
+                        document.body.removeAttribute('data-crypto-initializing');
+                        setButtonsDisabled(false);
+                    }
+                }, 500);
+            } else {
+                // No pending generation, enable buttons immediately
+                document.body.removeAttribute('data-crypto-initializing');
+                setButtonsDisabled(false);
+            }
         } else {
             showMessage('Failed to initialize encryption', true);
+            document.body.removeAttribute('data-crypto-initializing');
+            setButtonsDisabled(false);
         }
         
     } catch (error) {
         console.error('[ChatList] Initialization error:', error);
         showMessage('Error initializing chat', true);
+        document.body.removeAttribute('data-crypto-initializing');
+        setButtonsDisabled(false);
     }
 }
 

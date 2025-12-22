@@ -20,4 +20,5 @@ app.log
 
 # Test results
 test-results/
+test_results/
 playwright-report/

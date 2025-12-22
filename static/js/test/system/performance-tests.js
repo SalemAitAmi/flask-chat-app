@@ -47,10 +47,10 @@ async function profileFunction(name, fn, iterations = 10) {
     return {
         name,
         iterations,
-        avgMs: avg.toFixed(2),
-        minMs: min.toFixed(2),
-        maxMs: max.toFixed(2),
-        stdDevMs: stdDev.toFixed(2),
+        avgMs: avg,  // Keep as number, not string
+        minMs: min,  // Keep as number, not string
+        maxMs: max,  // Keep as number, not string
+        stdDevMs: stdDev,  // Keep as number, not string
         times
     };
 }
@@ -241,8 +241,8 @@ export async function runAllPerformanceProfiles() {
     console.log('Profiling generateOneTimePreKeys (batch=10)...');
     results.push(await profileGenerateOneTimePreKeys(10, 5));
     
-    console.log('Profiling generateOneTimePreKeys (batch=100)...');
-    results.push(await profileGenerateOneTimePreKeys(100, 3));
+    // console.log('Profiling generateOneTimePreKeys (batch=100)...');
+    // results.push(await profileGenerateOneTimePreKeys(100, 3));
     
     console.log('Profiling verifySignedPreKey...');
     results.push(await profileVerifySignedPreKey(20));

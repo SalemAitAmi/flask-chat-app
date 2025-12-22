@@ -850,6 +850,16 @@ def on_disconnect():
 # ERROR HANDLERS
 # ============================================================================
 
+@login_manager.unauthorized_handler
+def unauthorized():
+    """Handle unauthorized access attempts."""
+    if request.path.startswith('/api/'):
+        # API endpoints should return JSON
+        return jsonify({'status': 'ERROR', 'message': 'Authentication required'}), 401
+    else:
+        # Regular pages should redirect to login
+        return redirect(url_for('login'))
+
 @app.errorhandler(404)
 def not_found(error):
     """Handle 404 Not Found errors."""

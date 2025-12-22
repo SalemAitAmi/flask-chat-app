@@ -1,18 +1,26 @@
 const path = require('path');
 
 module.exports = {
-  mode: 'development', // switch to 'production' for optimized builds
-  entry: path.resolve(__dirname, 'static/js/app.js'), // adjust if your Flask static folder differs
+  mode: 'development',
+  entry: {
+    bundle: path.resolve(__dirname, 'static/js/app.js'),
+    'test-bundle': path.resolve(__dirname, 'static/js/test/refactored-test-runner.js')
+  },
   output: {
-    filename: 'bundle.js',
-    path: path.resolve(__dirname, 'static/dist'), // output folder Flask can serve
+    filename: '[name].js',
+    path: path.resolve(__dirname, 'static/dist'),
     publicPath: '/static/dist/',
+    library: {
+      name: '[name]',
+      type: 'umd',
+      export: 'default'
+    }
   },
   module: {
     rules: [
       {
         test: /\.js$/,
-        type: 'javascript/esm',   // <-- force ES module parsing
+        type: 'javascript/esm',
       }
     ],
   },

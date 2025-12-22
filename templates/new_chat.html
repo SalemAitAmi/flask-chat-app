@@ -2,6 +2,9 @@
 
 {% block content %}
 <div class="w-full max-w-lg mx-auto px-4 sm:px-6 mt-10">
+    <!-- Username data attribute for JS -->
+    <div data-username="{{ username }}" class="hidden"></div>
+    
     <div class="bg-gray-800 rounded-lg shadow-xl overflow-hidden">
         <div class="flex items-center p-4 border-b border-gray-700">
             <a href="{{ url_for('chat_select') }}" class="mr-3 text-white hover:text-gray-300">

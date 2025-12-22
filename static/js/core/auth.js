@@ -37,16 +37,9 @@ export function initLoginForm() {
             appState.setCurrentUser(username);
             await syncTimezoneWithBackend();
             
-            const cryptoInit = await cryptoManager.initialize(username);
-            if (cryptoInit) {
-                // Check and update pre-keys after successful initialization (non-blocking)
-                checkAndUpdatePreKeys(username).catch(err => {
-                    console.error('[Auth] Background pre-key update failed:', err);
-                });
-                window.location.href = '/chat';
-            } else {
-                showMessage("Failed to initialize E2E encryption", true);
-            }
+            // Don't initialize crypto here - let chat-list handle it
+            // This prevents the double modal issue
+            window.location.href = '/chat';
         } else {
             alert(data.message);
         }

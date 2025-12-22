@@ -1,48 +1,56 @@
 // @ts-check
 const { defineConfig, devices } = require('@playwright/test');
 
-/**
- * @see https://playwright.dev/docs/test-configuration
- */
 module.exports = defineConfig({
   testDir: './tests',
-  /* Run tests in files in parallel */
-  fullyParallel: true,
-  /* Fail the build on CI if you accidentally left test.only in the source code. */
+  /* Configure test execution */
+  fullyParallel: false, // Run tests sequentially by default
   forbidOnly: !!process.env.CI,
-  /* Retry on CI only */
   retries: process.env.CI ? 2 : 0,
-  /* Opt out of parallel tests on CI. */
-  workers: process.env.CI ? 1 : undefined,
-  /* Reporter to use. See https://playwright.dev/docs/test-reporters */
+  workers: 1, // Use single worker to ensure sequential execution
   reporter: 'html',
-  /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
+  
+  /*  Global timeout settings */
+  timeout: 60000, // Default 60 second timeout per test
+  expect: {
+    timeout: 10000, // 10 second timeout for expects
+  },
+  
   use: {
-    /* Base URL to use in actions like `await page.goto('/')`. */
     baseURL: 'http://127.0.0.1:9090',
-    /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
     trace: 'on-first-retry',
-    /* Screenshot on failure */
     screenshot: 'only-on-failure',
-    /* Video on failure */
     video: 'retain-on-failure',
+    actionTimeout: 15000, // 15 second timeout for actions
+    navigationTimeout: 30000, // 30 second timeout for navigation
   },
 
-  /* Configure projects for major browsers */
+  /* Configure projects */
   projects: [
     {
-      name: 'chromium',
-      use: { ...devices['Desktop Chrome'] },
+      name: 'setup',
+      testMatch: /auth\.spec\.js/,
+      fullyParallel: false,
     },
-    // Uncomment to test on other browsers
-    // {
-    //   name: 'firefox',
-    //   use: { ...devices['Desktop Firefox'] },
-    // },
-    // {
-    //   name: 'webkit',
-    //   use: { ...devices['Desktop Safari'] },
-    // },
+    {
+      name: 'direct-chat',
+      testMatch: /direct-chat\.spec\.js/,
+      dependencies: ['setup'],
+      fullyParallel: false,
+    },
+    {
+      name: 'group-chat',
+      testMatch: /group-chat\.spec\.js/,
+      dependencies: ['setup'],
+      fullyParallel: false,
+    },
+    {
+      name: 'system-tests',
+      testMatch: /system-tests\.spec\.js/,
+      dependencies: ['setup'],
+      fullyParallel: false,
+      timeout: 300000, // 5 minute timeout for system tests project
+    },
   ],
 
   /* Run your Flask server before starting the tests */

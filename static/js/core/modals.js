@@ -13,6 +13,7 @@ import { showMessage } from './utils.js';
 export function promptForPassphrase() {
     return new Promise((resolve) => {
         const modal = document.createElement('div');
+        modal.id = 'passphrase-modal';
         modal.className = 'fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50';
         modal.innerHTML = `
             <div class="bg-gray-800 p-6 rounded-lg max-w-md w-full mx-4">
