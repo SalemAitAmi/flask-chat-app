@@ -1,31 +1,27 @@
-// @ts-check
-const { defineConfig, devices } = require('@playwright/test');
+import { defineConfig } from '@playwright/test';
 
-module.exports = defineConfig({
-  testDir: './tests',
-  /* Configure test execution */
-  fullyParallel: false, // Run tests sequentially by default
+export default defineConfig({
+  testDir: './tests/e2e',
+  fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
-  workers: 1, // Use single worker to ensure sequential execution
+  workers: 1,
   reporter: 'html',
-  
-  /*  Global timeout settings */
-  timeout: 60000, // Default 60 second timeout per test
+
+  timeout: 60000,
   expect: {
-    timeout: 10000, // 10 second timeout for expects
+    timeout: 10000,
   },
-  
+
   use: {
     baseURL: 'http://127.0.0.1:9090',
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',
-    actionTimeout: 15000, // 15 second timeout for actions
-    navigationTimeout: 30000, // 30 second timeout for navigation
+    actionTimeout: 15000,
+    navigationTimeout: 30000,
   },
 
-  /* Configure projects */
   projects: [
     {
       name: 'setup',
@@ -44,16 +40,8 @@ module.exports = defineConfig({
       dependencies: ['setup'],
       fullyParallel: false,
     },
-    {
-      name: 'system-tests',
-      testMatch: /system-tests\.spec\.js/,
-      dependencies: ['setup'],
-      fullyParallel: false,
-      timeout: 300000, // 5 minute timeout for system tests project
-    },
   ],
 
-  /* Run your Flask server before starting the tests */
   webServer: {
     command: 'python app.py',
     url: 'http://127.0.0.1:9090',

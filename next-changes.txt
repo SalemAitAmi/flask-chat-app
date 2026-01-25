@@ -1,6 +1,0 @@
-After:
-- Fix all bugs identified by tests and ensure tests reveal all critical bugs in the system
-- Refactor unit tests to use Vitest
-- Refactor bundling flow to use Vite instead of Webpack
-- Refactor frontend to use React
-- Create a markdown document demonstrating the iteration flow from GUI Secure chat app with tkinter all the way until the final product.

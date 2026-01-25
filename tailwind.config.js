@@ -1,12 +1,11 @@
 /** @type {import('tailwindcss').Config} */
-module.exports = {
+export default {
   content: [
-    "./templates/**/*.html",
-    "./static/js/**/*.js"
+    "./src/**/*.{js,jsx}"
   ],
   darkMode: 'class',
   theme: {
-    extend: {},
+    extend: {}
   },
-  plugins: [],
-}
+  plugins: []
+};

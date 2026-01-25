@@ -9,7 +9,7 @@ instance/
 # Node.js dependencies
 node_modules/
 
-# Webpack build output
+# Build output
 static/dist/
 
 # npm lockfile
@@ -22,3 +22,4 @@ app.log
 test-results/
 test_results/
 playwright-report/
+coverage/
