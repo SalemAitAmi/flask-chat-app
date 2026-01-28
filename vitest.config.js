@@ -19,6 +19,17 @@ export default defineConfig({
     setupFiles: ['./tests/unit/setup.js'],
     include: ['tests/**/*.test.js'],
     testTimeout: 30000,
-    hookTimeout: 30000
+    hookTimeout: 30000,
+    coverage: {
+      provider: 'v8',
+      reporter: ['text', 'json', 'html'],
+      include: ['src/**/*.{js,jsx}'],
+      exclude: [
+        'src/main.jsx',
+        'src/**/*.test.{js,jsx}',
+        'node_modules/**'
+      ],
+      reportsDirectory: './coverage'
+    }
   }
 });

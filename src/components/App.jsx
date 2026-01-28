@@ -6,7 +6,6 @@ import RegisterPage from './RegisterPage.jsx';
 import ChatSelectPage from './ChatSelectPage.jsx';
 import ChatPage from './ChatPage.jsx';
 import NewChatPage from './NewChatPage.jsx';
-import TestPage from './TestPage.jsx';
 import ErrorPage from './ErrorPage.jsx';
 import PassphraseModal from './modals/PassphraseModal.jsx';
 import { useCrypto } from '@context/CryptoContext.jsx';
@@ -18,7 +17,6 @@ function getRoute() {
   if (path === '/chat' || path === '/chat/') return 'chat-select';
   if (path.match(/^\/chat\/\d+$/)) return 'chat';
   if (path === '/new_chat') return 'new-chat';
-  if (path === '/test') return 'test';
   if (path === '/') return 'chat-select';
   return 'error';
 }
@@ -86,9 +84,6 @@ export default function App() {
       break;
     case 'new-chat':
       content = <NewChatPage navigate={navigate} />;
-      break;
-    case 'test':
-      content = <TestPage />;
       break;
     default:
       content = <ErrorPage message="Page not found" navigate={navigate} />;

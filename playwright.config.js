@@ -13,6 +13,9 @@ export default defineConfig({
     timeout: 10000,
   },
 
+  // Global setup runs once before all tests to reset the test database
+  globalSetup: './tests/e2e/global-setup.js',
+
   use: {
     baseURL: 'http://127.0.0.1:9090',
     trace: 'on-first-retry',
@@ -43,7 +46,8 @@ export default defineConfig({
   ],
 
   webServer: {
-    command: 'python app.py',
+    // Use --test_db flag for cross-platform compatibility (works on Windows)
+    command: 'python app.py --test_db',
     url: 'http://127.0.0.1:9090',
     reuseExistingServer: !process.env.CI,
     timeout: 120 * 1000,

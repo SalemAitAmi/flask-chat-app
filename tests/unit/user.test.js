@@ -1,10 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import * as cryptoUtils from '@crypto/utils.js';
 
 describe('User Crypto Operations', () => {
   beforeEach(() => {
-    vi.resetAllMocks();
+    // Clear stored data but don't reset mocks (breaks localStorage)
     cryptoUtils.clearStoredPreKeys();
+    cryptoUtils.clearStoredE2EPassphrase();
   });
 
   it('should generate deterministic key pair from same passphrase and salt', () => {

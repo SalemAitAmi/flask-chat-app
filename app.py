@@ -4,6 +4,7 @@ from flask_login import LoginManager, UserMixin, login_user, login_required, log
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 import logging
+import argparse
 import base64
 import json
 from utils import setup_logging, get_key, get_utc_timestamp
@@ -12,14 +13,42 @@ from werkzeug.security import check_password_hash
 from pathlib import Path
 
 
+# Parse command line arguments
+def parse_args():
+    parser = argparse.ArgumentParser(description='Flask Chat Application')
+    parser.add_argument('--test_db', action='store_true', 
+                        help='Use separate test database (test_chat_database.db)')
+    parser.add_argument('--host', default='127.0.0.1', help='Host to bind to')
+    parser.add_argument('--port', type=int, default=9090, help='Port to bind to')
+    # Use parse_known_args to ignore unknown arguments (e.g., from pytest)
+    args, _ = parser.parse_known_args()
+    return args
+
+# Parse args only when running as main script
+_args = None
+def get_args():
+    global _args
+    if _args is None:
+        try:
+            _args = parse_args()
+        except (SystemExit, Exception):
+            # When imported as module or during testing, use defaults
+            _args = argparse.Namespace(test_db=False, host='127.0.0.1', port=9090)
+    return _args
+
 app = Flask(__name__)
 app.config['SECRET_KEY'] = get_key('secret.key')
 
 # Configure SQLAlchemy
-db_name = 'chat_database.db'
+# Use test database if --test_db flag is provided
+args = get_args()
+db_name = 'test_chat_database.db' if args.test_db else 'chat_database.db'
 db_path = Path(app.instance_path) / db_name
 app.config['SQLALCHEMY_DATABASE_URI'] = f'sqlite:///{db_name}'
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+
+if args.test_db:
+    logging.info(f"Using test database: {db_name}")
 
 # Initialize extensions
 db.init_app(app)
@@ -771,13 +800,6 @@ def new_chat():
     return serve_spa()
 
 
-@app.route('/test')
-@login_required
-def test_page():
-    """Test page - served by SPA."""
-    return serve_spa()
-
-
 # ============================================================================
 # WEBSOCKET HANDLERS
 # ============================================================================
@@ -849,4 +871,7 @@ def not_found(error):
 # ============================================================================
 
 if __name__ == '__main__':
-    socketio.run(app, debug=True, host='127.0.0.1', port=9090, allow_unsafe_werkzeug=True)
+    args = get_args()
+    if args.test_db:
+        print(f"🧪 Running with test database: {db_name}")
+    socketio.run(app, debug=True, host=args.host, port=args.port, allow_unsafe_werkzeug=True)

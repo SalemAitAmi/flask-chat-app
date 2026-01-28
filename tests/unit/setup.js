@@ -1,14 +1,22 @@
-import { vi } from 'vitest';
+import { vi, beforeEach } from 'vitest';
 
-// Mock localStorage
-const storage = {};
+// Create a persistent storage object for localStorage mock
+let storage = {};
+
+// Mock localStorage with actual storage behavior
 const localStorageMock = {
-  getItem: vi.fn(key => storage[key] || null),
-  setItem: vi.fn((key, value) => { storage[key] = value; }),
-  removeItem: vi.fn(key => { delete storage[key]; }),
-  clear: vi.fn(() => { Object.keys(storage).forEach(k => delete storage[k]); })
+  getItem: vi.fn((key) => storage[key] ?? null),
+  setItem: vi.fn((key, value) => { storage[key] = String(value); }),
+  removeItem: vi.fn((key) => { delete storage[key]; }),
+  clear: vi.fn(() => { storage = {}; })
 };
-Object.defineProperty(global, 'localStorage', { value: localStorageMock });
+
+Object.defineProperty(global, 'localStorage', { value: localStorageMock, writable: true });
+
+// Reset storage before each test (but not the mock functions)
+beforeEach(() => {
+  storage = {};
+});
 
 // Mock crypto.getRandomValues
 Object.defineProperty(global, 'crypto', {

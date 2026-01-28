@@ -153,11 +153,22 @@ export function createCryptoManager() {
         }
       }
 
+      // Decrypt last message for preview
+      let lastMessageDecrypted = null;
+      if (chat.last_message && chat.last_message.message) {
+        try {
+          const encryptedMessage = JSON.parse(chat.last_message.message);
+          lastMessageDecrypted = groupCrypto.decryptMessage(chat.id.toString(), encryptedMessage);
+        } catch {
+          lastMessageDecrypted = '[Failed to decrypt]';
+        }
+      }
+
       const conversationData = {
         isGroupChat: true,
         participants: chat.participants.map(p => p.username),
         nextCounter: highestCounter + 1,
-        lastMessage: null
+        lastMessage: lastMessageDecrypted
       };
       state.conversations.set(chat.id, conversationData);
       return conversationData;
