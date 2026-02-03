@@ -14,6 +14,7 @@ export default function ChatPage({ chatId, navigate }) {
   const { cryptoManager, isInitialized, initialize } = useCrypto();
   const { showMessage, setCurrentChat } = useApp();
   const [messages, setMessages] = useState([]);
+  const [decryptedTexts, setDecryptedTexts] = useState(new Map());
   const [participants, setParticipants] = useState([]);
   const [chatName, setChatName] = useState('');
   const [isGroup, setIsGroup] = useState(false);
@@ -66,7 +67,7 @@ export default function ChatPage({ chatId, navigate }) {
       }
 
       // Sync counter for direct chats
-      if (!group && chat.messages && chat.messages.length > 0) {
+      if (!group && chat.messages?.length > 0) {
         let highest = 0;
         for (const msg of chat.messages) {
           if (msg.message) { try { const e = JSON.parse(msg.message); if (e.counter > highest) highest = e.counter; } catch {} }
@@ -78,6 +79,18 @@ export default function ChatPage({ chatId, navigate }) {
       }
 
       setMessages(chat.messages || []);
+
+      // Batch decrypt all messages using worker
+      if (chat.messages?.length > 0) {
+        const results = await cryptoManager.decryptMessageBatch(chatId, chat.messages);
+        const map = new Map();
+        for (let i = 0; i < results.length; i++) {
+          const key = `${chat.messages[i].timestamp}-${i}`;
+          map.set(key, results[i].plaintext || `[${results[i].error || 'Failed to decrypt'}]`);
+        }
+        setDecryptedTexts(map);
+      }
+
       setLoading(false);
       setTimeout(() => { if (containerRef.current) containerRef.current.scrollTop = containerRef.current.scrollHeight; }, 50);
     } catch (error) {
@@ -87,9 +100,21 @@ export default function ChatPage({ chatId, navigate }) {
   };
 
   const handleNewMessage = useCallback((data) => {
-    setMessages(prev => [...prev, { sender: data.sender, message: JSON.stringify(data.encrypted_message), timestamp: data.timestamp }]);
+    setMessages(prev => {
+      const newMsg = { sender: data.sender, message: JSON.stringify(data.encrypted_message), timestamp: data.timestamp };
+      const newMsgs = [...prev, newMsg];
+      // Decrypt the new message on main thread (single message, fast)
+      const key = `${data.timestamp}-${newMsgs.length - 1}`;
+      try {
+        const text = cryptoManager.decryptMessage(chatId, data.encrypted_message);
+        setDecryptedTexts(prev => new Map(prev).set(key, text));
+      } catch {
+        setDecryptedTexts(prev => new Map(prev).set(key, '[Failed to decrypt]'));
+      }
+      return newMsgs;
+    });
     setTimeout(() => { if (containerRef.current) containerRef.current.scrollTop = containerRef.current.scrollHeight; }, 50);
-  }, []);
+  }, [chatId, cryptoManager]);
 
   useWebSocket(chatId, handleNewMessage);
 
@@ -99,7 +124,6 @@ export default function ChatPage({ chatId, navigate }) {
     if (!text) return;
 
     try {
-      const convState = cryptoManager.getConversation(chatId);
       const isGroupChat = cryptoManager.isGroupChat(chatId);
       let encryptedMessage, counter;
 
@@ -117,6 +141,7 @@ export default function ChatPage({ chatId, navigate }) {
       if (!isGroupChat) {
         const dc = cryptoManager.getDirectCrypto();
         dc.incrementCounter(chatId.toString());
+        const convState = cryptoManager.getConversation(chatId);
         if (convState) convState.nextCounter = counter + 1;
       }
       setMessageText('');
@@ -125,11 +150,13 @@ export default function ChatPage({ chatId, navigate }) {
     }
   };
 
-  const decryptMsg = (msg) => {
+  const getDecryptedText = (msg, index) => {
+    const key = `${msg.timestamp}-${index}`;
+    if (decryptedTexts.has(key)) return decryptedTexts.get(key);
+    // Fallback: decrypt on main thread
     if (!msg.message) return '[Invalid message format]';
-    try {
-      return cryptoManager.decryptMessage(chatId, JSON.parse(msg.message));
-    } catch { return '[Failed to decrypt]'; }
+    try { return cryptoManager.decryptMessage(chatId, JSON.parse(msg.message)); }
+    catch { return '[Failed to decrypt]'; }
   };
 
   const charCount = messageText.length;
@@ -166,25 +193,29 @@ export default function ChatPage({ chatId, navigate }) {
         ) : messages.length === 0 ? (
           <div id="empty-chat-message" className="flex justify-center items-center h-full text-gray-500">No messages yet. Start the conversation!</div>
         ) : (
-          Object.entries(groupMessagesByDate(messages)).map(([header, msgs]) => (
-            <React.Fragment key={header}>
-              <div className="flex items-center justify-center" style={{ margin: '1rem 0' }}><div className="bg-gray-300 text-gray-700 rounded-full font-medium date-header" style={{ padding: '0.25rem 0.75rem', fontSize: '0.75rem' }}>{header}</div></div>
-              {msgs.map((msg, i) => {
-                const text = decryptMsg(msg);
-                const isOwn = msg.sender === currentUser;
-                const time = new Date(msg.timestamp * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                return (
-                  <div key={`${header}-${i}`} className={`message-item ${isOwn ? 'text-right' : 'text-left'}`} style={{ marginBottom: '1rem' }} data-timestamp={msg.timestamp}>
-                    <div className={`inline-block rounded-lg ${isOwn ? 'bg-blue-500 text-white' : 'bg-gray-300 text-gray-800 shadow'}`} style={{ padding: '0.5rem 1rem', maxWidth: '80%', wordWrap: 'break-word', wordBreak: 'break-word', textAlign: 'left' }}>
-                      <p style={{ margin: 0 }}>{escapeHtml(text)}</p>
-                      <span className="block text-right opacity-75" style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>{time}</span>
+          (() => {
+            let globalIndex = 0;
+            return Object.entries(groupMessagesByDate(messages)).map(([header, msgs]) => (
+              <React.Fragment key={header}>
+                <div className="flex items-center justify-center" style={{ margin: '1rem 0' }}><div className="bg-gray-300 text-gray-700 rounded-full font-medium date-header" style={{ padding: '0.25rem 0.75rem', fontSize: '0.75rem' }}>{header}</div></div>
+                {msgs.map((msg) => {
+                  const idx = globalIndex++;
+                  const text = getDecryptedText(msg, idx);
+                  const isOwn = msg.sender === currentUser;
+                  const time = new Date(msg.timestamp * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                  return (
+                    <div key={`msg-${idx}`} className={`message-item ${isOwn ? 'text-right' : 'text-left'}`} style={{ marginBottom: '1rem' }} data-timestamp={msg.timestamp}>
+                      <div className={`inline-block rounded-lg ${isOwn ? 'bg-blue-500 text-white' : 'bg-gray-300 text-gray-800 shadow'}`} style={{ padding: '0.5rem 1rem', maxWidth: '80%', wordWrap: 'break-word', wordBreak: 'break-word', textAlign: 'left' }}>
+                        <p style={{ margin: 0 }}>{escapeHtml(text)}</p>
+                        <span className="block text-right opacity-75" style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>{time}</span>
+                      </div>
+                      {!isOwn && isGroup && <div className="text-gray-400" style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>{escapeHtml(msg.sender)}</div>}
                     </div>
-                    {!isOwn && isGroup && <div className="text-gray-400" style={{ fontSize: '0.75rem', marginTop: '0.25rem' }}>{escapeHtml(msg.sender)}</div>}
-                  </div>
-                );
-              })}
-            </React.Fragment>
-          ))
+                  );
+                })}
+              </React.Fragment>
+            ));
+          })()
         )}
       </div>
 

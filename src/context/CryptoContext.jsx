@@ -1,5 +1,8 @@
 import React, { createContext, useContext, useState, useCallback, useRef } from 'react';
 import { createCryptoManager } from '@crypto/crypto-manager.js';
+import { preKeyWorkerManager } from '@crypto/prekey-worker-manager.js';
+import { decryptWorkerManager } from '@crypto/decrypt-worker-manager.js';
+import { tbgdhWorkerManager } from '@crypto/tbgdh-worker-manager.js';
 
 const CryptoContext = createContext(null);
 
@@ -7,11 +10,11 @@ export function CryptoProvider({ children }) {
   const [isInitialized, setIsInitialized] = useState(false);
   const [isInitializing, setIsInitializing] = useState(false);
   const [passphraseNeeded, setPassphraseNeeded] = useState(false);
+  const [initFailed, setInitFailed] = useState(false);
   const passphraseResolveRef = useRef(null);
   const managerRef = useRef(null);
 
   if (!managerRef.current) {
-    // Use the window singleton so Playwright can access the same instance
     if (typeof window !== 'undefined' && window._cryptoManagerInstance) {
       managerRef.current = window._cryptoManagerInstance;
     } else {
@@ -51,9 +54,19 @@ export function CryptoProvider({ children }) {
     try {
       const success = await managerRef.current.initialize(username, promptForPassphrase);
       setIsInitialized(success);
+      setInitFailed(!success);
+      if (success) {
+        // Launch all workers in parallel on successful init
+        Promise.all([
+          preKeyWorkerManager.initialize(),
+          decryptWorkerManager.initialize(),
+          tbgdhWorkerManager.initialize()
+        ]).catch(e => console.warn('[CryptoContext] Worker init warning:', e));
+      }
       return success;
     } catch (error) {
       console.error('[CryptoContext] Init error:', error);
+      setInitFailed(true);
       return false;
     } finally {
       setIsInitializing(false);
@@ -62,12 +75,8 @@ export function CryptoProvider({ children }) {
 
   const value = {
     cryptoManager: managerRef.current,
-    isInitialized,
-    isInitializing,
-    initialize,
-    passphraseNeeded,
-    submitPassphrase,
-    cancelPassphrase
+    isInitialized, isInitializing, initFailed, initialize,
+    passphraseNeeded, submitPassphrase, cancelPassphrase
   };
 
   return <CryptoContext.Provider value={value}>{children}</CryptoContext.Provider>;
@@ -75,8 +84,6 @@ export function CryptoProvider({ children }) {
 
 export function useCrypto() {
   const context = useContext(CryptoContext);
-  if (!context) {
-    throw new Error('useCrypto must be used within CryptoProvider');
-  }
+  if (!context) throw new Error('useCrypto must be used within CryptoProvider');
   return context;
 }

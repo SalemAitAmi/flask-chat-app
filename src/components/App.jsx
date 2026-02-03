@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '@context/AuthContext.jsx';
+import { useCrypto } from '@context/CryptoContext.jsx';
 import Layout from './Layout.jsx';
 import LoginPage from './LoginPage.jsx';
 import RegisterPage from './RegisterPage.jsx';
@@ -8,7 +9,6 @@ import ChatPage from './ChatPage.jsx';
 import NewChatPage from './NewChatPage.jsx';
 import ErrorPage from './ErrorPage.jsx';
 import PassphraseModal from './modals/PassphraseModal.jsx';
-import { useCrypto } from '@context/CryptoContext.jsx';
 
 function getRoute() {
   const path = window.location.pathname;
@@ -17,8 +17,7 @@ function getRoute() {
   if (path === '/chat' || path === '/chat/') return 'chat-select';
   if (path.match(/^\/chat\/\d+$/)) return 'chat';
   if (path === '/new_chat') return 'new-chat';
-  if (path === '/') return 'chat-select';
-  return 'error';
+  return 'root';
 }
 
 function getChatId() {
@@ -47,7 +46,6 @@ export default function App() {
     setChatId(getChatId());
   };
 
-  // Make navigate available globally for compatibility
   window.navigateTo = navigate;
 
   if (isLoading) {
@@ -63,6 +61,13 @@ export default function App() {
     );
   }
 
+  // Root and unknown paths redirect based on auth state
+  if (route === 'root') {
+    navigate(isAuthenticated ? '/chat' : '/login');
+    return null;
+  }
+
+  // Redirect unauthenticated users to login
   if (!isAuthenticated && route !== 'login' && route !== 'register') {
     navigate('/login');
     return null;

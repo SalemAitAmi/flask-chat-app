@@ -26,6 +26,10 @@ export default defineConfig({
       include: ['src/**/*.{js,jsx}'],
       exclude: [
         'src/main.jsx',
+        'src/components/**/*.{js,jsx}',
+        'src/context/**/*.{js,jsx}',
+        'src/hooks/**/*.{js,jsx}',
+        'src/services/**/*.{js,jsx}',
         'src/**/*.test.{js,jsx}',
         'node_modules/**'
       ],

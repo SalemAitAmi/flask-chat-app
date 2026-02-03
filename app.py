@@ -95,7 +95,15 @@ class User(UserMixin):
 
 @login_manager.user_loader
 def load_user(user_id):
-    return User(user_id)
+    """Load user - validates user exists in database."""
+    try:
+        with app.app_context():
+            user_data = ChatDatabase(db_name).getUser(user_id)
+            if user_data:
+                return User(user_id)
+    except Exception as e:
+        logging.error(f"Error loading user {user_id}: {e}")
+    return None
 
 
 # ============================================================================
@@ -160,15 +168,23 @@ def submit_test_results():
 
 @app.route('/api/current_user', methods=['GET'])
 def get_current_user():
-    """Get currently authenticated user info. Used by React AuthContext."""
-    if 'username' in session:
+    """Get currently authenticated user info. Validates against database."""
+    if 'username' not in session:
+        return jsonify({'status': 'ERROR', 'message': 'Not authenticated'}), 401
+    try:
+        user_data = get_chatdb().getUser(session['username'])
+        if not user_data:
+            logout_user()
+            session.clear()
+            return jsonify({'status': 'ERROR', 'message': 'User not found'}), 401
         return jsonify({
             'status': 'OK',
             'username': session['username'],
             'user_id': session.get('user_id')
         })
-    return jsonify({'status': 'ERROR', 'message': 'Not authenticated'}), 401
-
+    except Exception as e:
+        logging.error(f"Error validating current user: {e}")
+        return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
 
 @app.route('/login', methods=['GET', 'POST'])
 @limiter.limit("60 per minute")
@@ -463,7 +479,7 @@ def save_group_tree_state():
                     'updated_by': session['username']
                 },
                 room=f'chat_{chat_id}',
-                include_self=False
+                skip_sid=active_users.get(session['username'])
             )
             return jsonify({'status': 'OK'})
         else:

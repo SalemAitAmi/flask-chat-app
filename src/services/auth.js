@@ -3,25 +3,23 @@
  */
 
 import * as cryptoUtils from '@crypto/utils.js';
+import * as storage from '@crypto/storage.js';
 import { preKeyWorkerManager } from '@crypto/prekey-worker-manager.js';
 import * as api from './api.js';
 
 let preKeyUpdateInProgress = false;
 
 export function storePendingPreKeyGeneration(username, passphrase, identityPrivateKey) {
-  const task = {
-    username,
-    passphrase,
+  sessionStorage.setItem('pending_prekey_generation', JSON.stringify({
+    username, passphrase,
     identityPrivateKey: Array.from(identityPrivateKey),
     createdAt: Date.now()
-  };
-  sessionStorage.setItem('pending_prekey_generation', JSON.stringify(task));
+  }));
 }
 
 export async function processPendingPreKeyGeneration() {
   const taskJson = sessionStorage.getItem('pending_prekey_generation');
-  if (!taskJson) return false;
-  if (preKeyUpdateInProgress) return false;
+  if (!taskJson || preKeyUpdateInProgress) return false;
 
   preKeyUpdateInProgress = true;
   try {
@@ -31,16 +29,28 @@ export async function processPendingPreKeyGeneration() {
       return false;
     }
 
-    const workerReady = await preKeyWorkerManager.initialize();
-    if (!workerReady) throw new Error('Failed to initialize pre-key worker');
+    if (!(await preKeyWorkerManager.initialize())) throw new Error('Failed to initialize pre-key worker');
 
     const identityPrivateKey = new Uint8Array(task.identityPrivateKey);
-    const preKeyBundle = await preKeyWorkerManager.generateAndStorePreKeys(
-      task.passphrase,
-      identityPrivateKey
-    );
+    const { signedKey, oneTimeKeys } = await preKeyWorkerManager.generateAllPreKeys(task.passphrase, identityPrivateKey);
 
-    await uploadPreKeys(task.username, preKeyBundle);
+    // Store to IndexedDB
+    await storage.storePreKeysLocally(signedKey, oneTimeKeys, cryptoUtils.bytesToHex);
+
+    // Upload public portions
+    await uploadPreKeys(task.username, {
+      signed_pre_key: {
+        key_id: signedKey.keyId,
+        public_key: cryptoUtils.bytesToHex(signedKey.publicKey),
+        signature: cryptoUtils.bytesToHex(signedKey.signature),
+        timestamp: signedKey.timestamp
+      },
+      one_time_pre_keys: oneTimeKeys.map(k => ({
+        key_id: k.keyId,
+        public_key: cryptoUtils.bytesToHex(k.publicKey)
+      }))
+    });
+
     sessionStorage.removeItem('pending_prekey_generation');
     return true;
   } catch (error) {
@@ -57,8 +67,7 @@ async function uploadPreKeys(username, preKeyBundle) {
 }
 
 export async function checkAndUpdatePreKeys(username, cryptoManager) {
-  if (sessionStorage.getItem('pending_prekey_generation')) return;
-  if (preKeyUpdateInProgress) return;
+  if (sessionStorage.getItem('pending_prekey_generation') || preKeyUpdateInProgress) return;
 
   preKeyUpdateInProgress = true;
   try {
@@ -66,28 +75,21 @@ export async function checkAndUpdatePreKeys(username, cryptoManager) {
     if (statusData.status !== 'OK') return;
 
     const keyPair = cryptoManager.getKeyPair();
-    const passphrase = cryptoUtils.getStoredE2EPassphrase();
+    const passphrase = storage.getStoredPassphrase();
     if (!passphrase || !keyPair) return;
 
     const needsSignedKey = statusData.signed_prekey_id === null ||
       (statusData.signed_prekey_timestamp &&
         Date.now() - statusData.signed_prekey_timestamp > cryptoUtils.PREKEY_CONFIG.SIGNED_KEY_ROTATION_MS);
-
     const needsOneTimeKeys = statusData.onetime_prekeys_count <= cryptoUtils.PREKEY_CONFIG.REPLENISH_THRESHOLD;
 
     if (!needsSignedKey && !needsOneTimeKeys) return;
-
-    const workerReady = await preKeyWorkerManager.initialize();
-    if (!workerReady) return;
+    if (!(await preKeyWorkerManager.initialize())) return;
 
     if (needsSignedKey) {
       const newKeyId = (statusData.signed_prekey_id || 0) + 1;
-      const newSignedKey = await preKeyWorkerManager.generateSignedPreKey(
-        passphrase,
-        keyPair.privateKey,
-        newKeyId
-      );
-      cryptoUtils.storePreKeysLocally(newSignedKey, null);
+      const newSignedKey = await preKeyWorkerManager.generateSignedPreKey(passphrase, keyPair.privateKey, newKeyId);
+      await storage.storePreKeysLocally(newSignedKey, null, cryptoUtils.bytesToHex);
       await api.updateSignedPreKey(username, {
         key_id: newSignedKey.keyId,
         public_key: cryptoUtils.bytesToHex(newSignedKey.publicKey),
@@ -98,17 +100,12 @@ export async function checkAndUpdatePreKeys(username, cryptoManager) {
 
     if (needsOneTimeKeys) {
       const startId = statusData.next_onetime_key_id || 1;
-      const newKeys = await preKeyWorkerManager.generateOneTimePreKeys(
-        passphrase,
-        startId,
-        cryptoUtils.PREKEY_CONFIG.REPLENISH_BATCH_SIZE
-      );
-      cryptoUtils.storePreKeysLocally(null, newKeys);
-      const keysForServer = newKeys.map(k => ({
+      const newKeys = await preKeyWorkerManager.generateOneTimePreKeys(passphrase, startId, cryptoUtils.PREKEY_CONFIG.REPLENISH_BATCH_SIZE);
+      await storage.storePreKeysLocally(null, newKeys, cryptoUtils.bytesToHex);
+      await api.addOneTimePreKeys(username, newKeys.map(k => ({
         key_id: k.keyId,
         public_key: cryptoUtils.bytesToHex(k.publicKey)
-      }));
-      await api.addOneTimePreKeys(username, keysForServer);
+      })));
     }
   } catch (error) {
     console.error('[Auth] Error checking/updating pre-keys:', error);
@@ -117,6 +114,4 @@ export async function checkAndUpdatePreKeys(username, cryptoManager) {
   }
 }
 
-export function isPreKeyOperationInProgress() {
-  return preKeyUpdateInProgress;
-}
+export function isPreKeyOperationInProgress() { return preKeyUpdateInProgress; }

@@ -75,19 +75,22 @@ export default function ChatSelectPage({ navigate }) {
 function ChatListItem({ chat, currentUser, cryptoManager, navigate }) {
   let chatName;
   if (chat.type === 'group') {
-    if (chat.name) {
-      chatName = chat.name;
-    } else {
-      const others = chat.participants.filter(p => p.username !== currentUser).map(p => p.username).sort();
-      chatName = others.length === 0 ? 'Empty Group' : others.join(', ').substring(0, 40);
-    }
+    chatName = chat.name || chat.participants.filter(p => p.username !== currentUser).map(p => p.username).sort().join(', ').substring(0, 40) || 'Empty Group';
   } else {
     chatName = chat.participants.find(p => p.username !== currentUser)?.username || 'Unknown';
   }
 
+  // Decrypt last message preview from conversation cache or encrypted data
   let lastMessage = 'No messages yet';
   const conv = cryptoManager.getAllConversations().get(chat.id);
-  if (conv && conv.lastMessage) lastMessage = conv.lastMessage;
+  if (conv?.lastMessage) {
+    lastMessage = conv.lastMessage;
+  } else if (chat.last_message?.encrypted_message && cryptoManager.hasConversation(chat.id)) {
+    try {
+      lastMessage = cryptoManager.decryptMessage(chat.id, chat.last_message.encrypted_message);
+    } catch { lastMessage = '[Encrypted message]'; }
+  }
+
   const truncated = lastMessage.length > 50 ? lastMessage.substring(0, 47) + '...' : lastMessage;
   const timeAgo = chat.last_message ? formatTimeAgo(chat.last_message.timestamp) : '';
 

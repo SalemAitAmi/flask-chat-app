@@ -1,68 +1,81 @@
-import { useEffect, useRef, useCallback } from 'react';
-import { io } from 'socket.io-client';
+import { useEffect, useRef } from 'react';
+import { getSocket } from '@services/socket.js';
 import { useApp } from '@context/AppContext.jsx';
 import { useCrypto } from '@context/CryptoContext.jsx';
-import * as cryptoUtils from '@crypto/utils.js';
+import { hexToBytes, bytesToHex } from '@crypto/utils.js';
+import * as storage from '@crypto/storage.js';
 
 export function useWebSocket(chatId, onNewMessage) {
   const { setSocket } = useApp();
   const { cryptoManager } = useCrypto();
-  const socketRef = useRef(null);
+  const messageRef = useRef(onNewMessage);
 
-  const handleNewMessage = useCallback(async (data) => {
-    if (data.chat_id === chatId && onNewMessage) {
-      onNewMessage(data);
-    }
-  }, [chatId, onNewMessage]);
-
-  const handleTreeUpdate = useCallback(async (data) => {
-    if (data.chat_id !== chatId) return;
-    try {
-      const groupCrypto = cryptoManager.getGroupCrypto();
-      const myKeyPair = cryptoManager.getKeyPair();
-      const username = cryptoManager.getUsername();
-      if (!myKeyPair || !username) return;
-
-      const myKeys = { memberId: username, identityPrivate: myKeyPair.privateKey };
-      if (data.tree_state?.tree?.proxyBranches?.[username]) {
-        const proxy = data.tree_state.tree.proxyBranches[username];
-        if (proxy.usedSignedPreKeyId) {
-          const signedPriv = cryptoUtils.getStoredPrivateKey('signed', proxy.usedSignedPreKeyId);
-          if (signedPriv) myKeys.signedPreKeyPrivate = signedPriv;
-        }
-        if (proxy.usedPreKeyId) {
-          const otpPriv = cryptoUtils.getStoredPrivateKey('oneTime', proxy.usedPreKeyId);
-          if (otpPriv) {
-            myKeys.oneTimePreKeyPrivate = otpPriv;
-            cryptoUtils.removeUsedOneTimeKey(proxy.usedPreKeyId);
-          }
-        }
-      }
-      groupCrypto.processTreeUpdate(data.chat_id.toString(), data.tree_state, myKeys);
-    } catch (error) {
-      console.error('[WebSocket] Error processing tree update:', error);
-    }
-  }, [chatId, cryptoManager]);
+  useEffect(() => { messageRef.current = onNewMessage; }, [onNewMessage]);
 
   useEffect(() => {
     if (!chatId) return;
 
-    const socket = io();
-    socketRef.current = socket;
+    const socket = getSocket();
     setSocket(socket);
 
-    socket.on('connect', () => {
-      socket.emit('join_chat', { chat_id: chatId });
-    });
+    const onConnect = () => socket.emit('join_chat', { chat_id: chatId });
 
-    socket.on('new_message', handleNewMessage);
-    socket.on('group_tree_update', handleTreeUpdate);
+    const onMessage = (data) => {
+      if (data.chat_id === chatId) messageRef.current?.(data);
+    };
+
+    const onTreeUpdate = async (data) => {
+      if (data.chat_id !== chatId) return;
+      if (data.updated_by === cryptoManager.getUsername()) return;
+      try {
+        const groupCrypto = cryptoManager.getGroupCrypto();
+        const myKeyPair = cryptoManager.getKeyPair();
+        const username = cryptoManager.getUsername();
+        if (!myKeyPair || !username) return;
+
+        const myKeys = { memberId: username, identityPrivate: myKeyPair.privateKey };
+        const proxy = data.tree_state?.tree?.proxyBranches?.[username];
+        if (proxy) {
+          if (proxy.usedSignedPreKeyId != null) {
+            let k = await storage.getStoredPrivateKey('signed', proxy.usedSignedPreKeyId, hexToBytes);
+            if (!k) {
+              // Fallback to legacy localStorage
+              const { getStoredPrivateKey: legacyGet } = await import('@crypto/utils.js');
+              k = legacyGet('signed', proxy.usedSignedPreKeyId);
+              if (k) await storage.storeSignedPreKey(proxy.usedSignedPreKeyId, bytesToHex(k));
+            }
+            if (k) myKeys.signedPreKeyPrivate = k;
+          }
+          if (proxy.usedPreKeyId != null) {
+            let k = await storage.getStoredPrivateKey('oneTime', proxy.usedPreKeyId, hexToBytes);
+            if (!k) {
+              const { getStoredPrivateKey: legacyGet } = await import('@crypto/utils.js');
+              k = legacyGet('oneTime', proxy.usedPreKeyId);
+              if (k) await storage.storeOneTimePreKey(proxy.usedPreKeyId, bytesToHex(k));
+            }
+            if (k) {
+              myKeys.oneTimePreKeyPrivate = k;
+              await storage.removeUsedOneTimeKey(proxy.usedPreKeyId);
+            }
+          }
+        }
+        groupCrypto.processTreeUpdate(data.chat_id.toString(), data.tree_state, myKeys);
+      } catch (error) {
+        console.error('[WebSocket] Error processing tree update:', error);
+      }
+    };
+
+    if (socket.connected) onConnect();
+    socket.on('connect', onConnect);
+    socket.on('new_message', onMessage);
+    socket.on('group_tree_update', onTreeUpdate);
 
     return () => {
-      socket.disconnect();
-      socketRef.current = null;
+      socket.off('connect', onConnect);
+      socket.off('new_message', onMessage);
+      socket.off('group_tree_update', onTreeUpdate);
     };
-  }, [chatId, setSocket, handleNewMessage, handleTreeUpdate]);
+  }, [chatId, setSocket, cryptoManager]);
 
-  return socketRef.current;
+  return getSocket();
 }
