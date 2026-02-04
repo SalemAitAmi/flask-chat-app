@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useAuth } from '@context/AuthContext.jsx';
 import * as cryptoUtils from '@crypto/utils.js';
+import * as storage from '@crypto/storage.js';
 import { storePendingPreKeyGeneration } from '@services/auth.js';
 import { syncTimezoneWithBackend } from '@utils/helpers.js';
 
@@ -16,7 +17,6 @@ export default function RegisterPage({ navigate }) {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
-
     if (password !== confirmPassword) { setError('Passwords do not match'); return; }
     if (e2ePassphrase.length < 8) { setError('E2E passphrase must be at least 8 characters long'); return; }
 
@@ -24,8 +24,15 @@ export default function RegisterPage({ navigate }) {
     try {
       const salt = cryptoUtils.generateSalt();
       const keyPair = cryptoUtils.deriveKeyPairFromPassphrase(e2ePassphrase, salt);
-      const initialBundle = { identity_key: cryptoUtils.bytesToHex(keyPair.publicKey), signed_pre_key: null, one_time_pre_keys: [] };
-      cryptoUtils.storeE2EPassphrase(e2ePassphrase);
+      const initialBundle = {
+        identity_key: cryptoUtils.bytesToHex(keyPair.publicKey),
+        signed_pre_key: null,
+        one_time_pre_keys: []
+      };
+
+      // Persist passphrase in IndexedDB before anything else
+      storage.setCurrentUser(username);
+      await storage.storePassphrase(e2ePassphrase, username);
 
       const data = await register(username, password, initialBundle, cryptoUtils.arrayBufferToBase64(salt));
       if (data.status === 'OK') {
@@ -55,9 +62,7 @@ export default function RegisterPage({ navigate }) {
             <h2 className="font-bold text-white" style={{ fontSize: '1.5rem' }}>Create an Account</h2>
             <p className="text-gray-400" style={{ marginTop: '0.5rem', fontSize: '0.875rem' }}>Join the conversation today</p>
           </div>
-
           {error && <div id="error-message" className="bg-red-100 border border-red-400 text-red-700 rounded" style={{ padding: '0.75rem 1rem', marginBottom: '1rem' }}>{error}</div>}
-
           <form id="register-form" onSubmit={handleSubmit}>
             <div style={{ marginBottom: '1rem' }}>
               <label htmlFor="username" className="block text-gray-300 font-medium" style={{ fontSize: '0.875rem', marginBottom: '0.25rem' }}>Username</label>
@@ -82,7 +87,6 @@ export default function RegisterPage({ navigate }) {
               {isSubmitting ? 'Creating account...' : 'Register'}
             </button>
           </form>
-
           <div className="text-center" style={{ marginTop: '1.5rem' }}>
             <p className="text-gray-400" style={{ fontSize: '0.875rem' }}>
               Already have an account?{' '}

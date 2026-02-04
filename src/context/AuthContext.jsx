@@ -1,35 +1,35 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
 import { disconnectSocket } from '@services/socket.js';
-import { clearAllStorage } from '@crypto/storage.js';
+import { clearSessionData, setCurrentUser } from '@crypto/storage.js';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
-  const [currentUser, setCurrentUser] = useState(null);
+  const [currentUser, setCurrentUserState] = useState(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
 
   const checkAuth = useCallback(async () => {
     try {
-      const response = await fetch('/api/current_user');
-      if (response.ok) {
-        const data = await response.json();
+      const resp = await fetch('/api/current_user');
+      if (resp.ok) {
+        const data = await resp.json();
         if (data.status === 'OK' && data.username) {
+          setCurrentUserState(data.username);
           setCurrentUser(data.username);
           setIsAuthenticated(true);
         } else {
-          // Server rejected — stale session, clear local crypto state
-          await clearAllStorage();
-          setCurrentUser(null);
+          clearSessionData();
+          setCurrentUserState(null);
           setIsAuthenticated(false);
         }
       } else {
-        if (response.status === 401) await clearAllStorage();
-        setCurrentUser(null);
+        if (resp.status === 401) clearSessionData();
+        setCurrentUserState(null);
         setIsAuthenticated(false);
       }
     } catch {
-      setCurrentUser(null);
+      setCurrentUserState(null);
       setIsAuthenticated(false);
     } finally {
       setIsLoading(false);
@@ -39,13 +39,14 @@ export function AuthProvider({ children }) {
   useEffect(() => { checkAuth(); }, [checkAuth]);
 
   const login = useCallback(async (username, password) => {
-    const response = await fetch('/login', {
+    const resp = await fetch('/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password })
     });
-    const data = await response.json();
+    const data = await resp.json();
     if (data.status === 'OK') {
+      setCurrentUserState(username);
       setCurrentUser(username);
       setIsAuthenticated(true);
       return { success: true };
@@ -54,40 +55,38 @@ export function AuthProvider({ children }) {
   }, []);
 
   const logout = useCallback(async () => {
-    disconnectSocket();
-    // Clean up crypto manager if it exists
     if (window._cryptoManagerInstance?.cleanup) {
       await window._cryptoManagerInstance.cleanup();
     }
-    await clearAllStorage();
+    disconnectSocket();
+    clearSessionData();
     await fetch('/logout');
-    setCurrentUser(null);
+    setCurrentUserState(null);
     setIsAuthenticated(false);
   }, []);
 
   const register = useCallback(async (username, password, publicKeyBundle, passphraseSalt) => {
-    const response = await fetch('/register', {
+    const resp = await fetch('/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        username, password,
-        public_key_bundle: publicKeyBundle,
-        passphrase_salt: passphraseSalt
-      })
+      body: JSON.stringify({ username, password, public_key_bundle: publicKeyBundle, passphrase_salt: passphraseSalt })
     });
-    return response.json();
+    return resp.json();
   }, []);
 
-  const value = {
-    currentUser, setCurrentUser, isAuthenticated, isLoading,
-    login, logout, register, checkAuth
-  };
-
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={{
+      currentUser, setCurrentUser: setCurrentUserState,
+      isAuthenticated, isLoading,
+      login, logout, register, checkAuth
+    }}>
+      {children}
+    </AuthContext.Provider>
+  );
 }
 
 export function useAuth() {
-  const context = useContext(AuthContext);
-  if (!context) throw new Error('useAuth must be used within AuthProvider');
-  return context;
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error('useAuth must be used within AuthProvider');
+  return ctx;
 }

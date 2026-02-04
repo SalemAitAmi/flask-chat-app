@@ -1,47 +1,40 @@
+import 'fake-indexeddb/auto';
 import { vi, beforeEach } from 'vitest';
 
-// Create a persistent storage object for localStorage mock
-let storage = {};
+let localStore = {};
+let sessionStore = {};
 
-// Mock localStorage with actual storage behavior
-const localStorageMock = {
-  getItem: vi.fn((key) => storage[key] ?? null),
-  setItem: vi.fn((key, value) => { storage[key] = String(value); }),
-  removeItem: vi.fn((key) => { delete storage[key]; }),
-  clear: vi.fn(() => { storage = {}; })
-};
+function makeStorageMock(store) {
+  return {
+    getItem: vi.fn((key) => store[key] ?? null),
+    setItem: vi.fn((key, value) => { store[key] = String(value); }),
+    removeItem: vi.fn((key) => { delete store[key]; }),
+    clear: vi.fn(() => { Object.keys(store).forEach(k => delete store[k]); }),
+    get length() { return Object.keys(store).length; },
+    key: vi.fn((i) => Object.keys(store)[i] ?? null)
+  };
+}
 
-Object.defineProperty(global, 'localStorage', { value: localStorageMock, writable: true });
+Object.defineProperty(global, 'localStorage', { value: makeStorageMock(localStore), writable: true });
+Object.defineProperty(global, 'sessionStorage', { value: makeStorageMock(sessionStore), writable: true });
 
-// Reset storage before each test (but not the mock functions)
 beforeEach(() => {
-  storage = {};
+  Object.keys(localStore).forEach(k => delete localStore[k]);
+  Object.keys(sessionStore).forEach(k => delete sessionStore[k]);
 });
 
-// Mock crypto.getRandomValues
 Object.defineProperty(global, 'crypto', {
   value: {
     getRandomValues: (arr) => {
-      for (let i = 0; i < arr.length; i++) {
-        arr[i] = Math.floor(Math.random() * 256);
-      }
+      for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
       return arr;
     }
   }
 });
 
-// Mock TextEncoder/TextDecoder
 global.TextEncoder = TextEncoder;
 global.TextDecoder = TextDecoder;
-
-// Mock btoa/atob
 global.btoa = (str) => Buffer.from(str, 'binary').toString('base64');
 global.atob = (str) => Buffer.from(str, 'base64').toString('binary');
-
-// Mock fetch
 global.fetch = vi.fn();
-
-// Mock performance
-if (!global.performance) {
-  global.performance = { now: () => Date.now() };
-}
+if (!global.performance) global.performance = { now: () => Date.now() };

@@ -1,196 +1,238 @@
 /**
  * IndexedDB-backed storage for E2E crypto materials.
- * Replaces localStorage for pre-key private materials.
- * Passphrase uses sessionStorage (session-scoped for security).
+ *
+ * Everything persistent (pre-keys, passphrase) lives in IndexedDB,
+ * keyed per-user so multiple accounts stay isolated.
+ *
+ * Only the "current user" session marker uses sessionStorage.
+ *
+ * On logout we clear sessionStorage but keep IndexedDB intact so
+ * that pre-keys and the passphrase survive across sessions.
+ *
  * @module crypto/storage
  */
 
 const DB_NAME = 'e2e-crypto-store';
-const DB_VERSION = 1;
-const STORES = { SIGNED: 'signedPreKeys', ONETIME: 'oneTimePreKeys' };
-const PASSPHRASE_KEY = 'e2e_passphrase';
+const DB_VERSION = 3;
+const STORE = {
+  SIGNED: 'signedPreKeys',
+  ONETIME: 'oneTimePreKeys',
+  META: 'metadata'
+};
+const USER_KEY = 'e2e_current_user';
 
-let dbInstance = null;
-let dbOpening = null;
+let _db = null;
+let _dbPromise = null;
 
-async function getDB() {
-  if (dbInstance) return dbInstance;
-  if (dbOpening) return dbOpening;
-  dbOpening = new Promise((resolve, reject) => {
+function openDB() {
+  if (_db) return Promise.resolve(_db);
+  if (_dbPromise) return _dbPromise;
+  _dbPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = (e) => {
       const db = e.target.result;
-      for (const name of Object.values(STORES)) {
-        if (!db.objectStoreNames.contains(name)) {
-          db.createObjectStore(name, { keyPath: 'keyId' });
-        }
+      for (const name of Object.values(STORE)) {
+        if (db.objectStoreNames.contains(name)) db.deleteObjectStore(name);
       }
+      db.createObjectStore(STORE.SIGNED, { keyPath: 'id' });
+      db.createObjectStore(STORE.ONETIME, { keyPath: 'id' });
+      db.createObjectStore(STORE.META, { keyPath: 'id' });
     };
-    req.onsuccess = () => { dbInstance = req.result; resolve(dbInstance); };
-    req.onerror = () => { dbOpening = null; reject(req.error); };
+    req.onsuccess = () => { _db = req.result; resolve(_db); };
+    req.onerror = () => { _dbPromise = null; reject(req.error); };
   });
-  return dbOpening;
+  return _dbPromise;
 }
 
-function idbOp(storeName, mode, fn) {
-  return getDB().then(db => new Promise((resolve, reject) => {
+function op(storeName, mode, fn) {
+  return openDB().then(db => new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, mode);
-    const store = tx.objectStore(storeName);
-    const req = fn(store);
-    if (req) {
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    } else {
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    }
+    const s = tx.objectStore(storeName);
+    const r = fn(s);
+    if (r) { r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); }
+    else { tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); }
   }));
 }
 
-// ── Pre-key storage (IndexedDB) ──
+function cid(user, keyId) { return `${user}:${keyId}`; }
 
-export async function storeSignedPreKey(keyId, privateKeyHex) {
-  await idbOp(STORES.SIGNED, 'readwrite', s => s.put({ keyId: Number(keyId), privateKey: privateKeyHex }));
+function requireUser(explicit) {
+  const u = explicit || getCurrentUser();
+  if (!u) throw new Error('[Storage] No user context – call setCurrentUser first');
+  return u;
 }
 
-export async function storeOneTimePreKey(keyId, privateKeyHex) {
-  await idbOp(STORES.ONETIME, 'readwrite', s => s.put({ keyId: Number(keyId), privateKey: privateKeyHex }));
+// ── User context (sessionStorage — session-scoped) ──
+
+export function setCurrentUser(username) {
+  if (username) sessionStorage.setItem(USER_KEY, username);
+  else sessionStorage.removeItem(USER_KEY);
 }
 
-export async function storePreKeysLocally(signedPreKey, oneTimePreKeys, bytesToHexFn) {
+export function getCurrentUser() {
+  return sessionStorage.getItem(USER_KEY);
+}
+
+// ── Passphrase (IndexedDB — persists across sessions, per-user) ──
+
+export async function storePassphrase(passphrase, username) {
+  if (!passphrase) return;
+  const user = requireUser(username);
+  await op(STORE.META, 'readwrite', s =>
+    s.put({ id: `passphrase:${user}`, value: passphrase, username: user })
+  );
+}
+
+export async function getStoredPassphrase(username) {
+  const user = requireUser(username);
+  try {
+    const rec = await op(STORE.META, 'readonly', s => s.get(`passphrase:${user}`));
+    return rec?.value ?? null;
+  } catch { return null; }
+}
+
+export async function clearStoredPassphrase(username) {
+  try {
+    const user = username || getCurrentUser();
+    if (!user) return;
+    await op(STORE.META, 'readwrite', s => s.delete(`passphrase:${user}`));
+  } catch (e) { console.error('[Storage] clearStoredPassphrase:', e); }
+}
+
+// ── Pre-key storage (IndexedDB, per-user) ──
+
+export async function storeSignedPreKey(keyId, privateKeyHex, username) {
+  const user = requireUser(username);
+  await op(STORE.SIGNED, 'readwrite', s =>
+    s.put({ id: cid(user, keyId), keyId: Number(keyId), privateKey: privateKeyHex, username: user })
+  );
+}
+
+export async function storeOneTimePreKey(keyId, privateKeyHex, username) {
+  const user = requireUser(username);
+  await op(STORE.ONETIME, 'readwrite', s =>
+    s.put({ id: cid(user, keyId), keyId: Number(keyId), privateKey: privateKeyHex, username: user })
+  );
+}
+
+export async function storePreKeysLocally(signedPreKey, oneTimePreKeys, bytesToHexFn, username) {
+  const user = requireUser(username);
   if (signedPreKey) {
-    await storeSignedPreKey(signedPreKey.keyId, bytesToHexFn(signedPreKey.privateKey));
+    const hex = typeof signedPreKey.privateKey === 'string'
+      ? signedPreKey.privateKey : bytesToHexFn(signedPreKey.privateKey);
+    await storeSignedPreKey(signedPreKey.keyId, hex, user);
   }
   if (oneTimePreKeys) {
-    for (const key of oneTimePreKeys) {
-      await storeOneTimePreKey(key.keyId, bytesToHexFn(key.privateKey));
+    for (const k of oneTimePreKeys) {
+      const hex = typeof k.privateKey === 'string'
+        ? k.privateKey : bytesToHexFn(k.privateKey);
+      await storeOneTimePreKey(k.keyId, hex, user);
     }
   }
 }
 
-export async function getStoredPrivateKey(type, keyId, hexToBytesFn) {
-  if (keyId === undefined || keyId === null) return null;
-  const storeName = type === 'signed' ? STORES.SIGNED : STORES.ONETIME;
+export async function getStoredPrivateKey(type, keyId, hexToBytesFn, username) {
+  if (keyId == null) return null;
+  const user = requireUser(username);
+  const store = type === 'signed' ? STORE.SIGNED : STORE.ONETIME;
   try {
-    const record = await idbOp(storeName, 'readonly', s => s.get(Number(keyId)));
-    return record?.privateKey ? hexToBytesFn(record.privateKey) : null;
+    const rec = await op(store, 'readonly', s => s.get(cid(user, keyId)));
+    return rec?.privateKey ? hexToBytesFn(rec.privateKey) : null;
   } catch (e) {
-    console.error(`[Storage] Failed to get ${type} key ${keyId}:`, e);
+    console.error(`[Storage] get ${type} key ${keyId}:`, e);
     return null;
   }
 }
 
-export async function removeUsedOneTimeKey(keyId) {
-  try {
-    await idbOp(STORES.ONETIME, 'readwrite', s => s.delete(Number(keyId)));
-  } catch (e) {
-    console.error(`[Storage] Failed to remove one-time key ${keyId}:`, e);
+export async function removeUsedOneTimeKey(keyId, username) {
+  const user = requireUser(username);
+  try { await op(STORE.ONETIME, 'readwrite', s => s.delete(cid(user, keyId))); }
+  catch (e) { console.error(`[Storage] remove OTK ${keyId}:`, e); }
+}
+
+// ── Cleanup ──
+
+async function deleteByUser(storeName, user) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    const store = tx.objectStore(storeName);
+    const req = store.openCursor();
+    req.onsuccess = (e) => {
+      const cur = e.target.result;
+      if (cur) { if (cur.value.username === user) cur.delete(); cur.continue(); }
+      else resolve();
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function clearUserPreKeys(username) {
+  const user = requireUser(username);
+  await deleteByUser(STORE.SIGNED, user);
+  await deleteByUser(STORE.ONETIME, user);
+}
+
+/** Logout: clear session marker only. Pre-keys + passphrase persist. */
+export function clearSessionData() {
+  setCurrentUser(null);
+}
+
+/** Full wipe for a user (account deletion). */
+export async function clearAllStorage(username) {
+  const user = username || getCurrentUser();
+  setCurrentUser(null);
+  if (user) {
+    await clearUserPreKeys(user);
+    await clearStoredPassphrase(user);
   }
 }
 
-export async function clearStoredPreKeys() {
+// ── Queries ──
+
+export async function hasStoredPreKeys(username) {
+  const user = requireUser(username);
   try {
-    const db = await getDB();
-    const tx = db.transaction(Object.values(STORES), 'readwrite');
-    for (const name of Object.values(STORES)) tx.objectStore(name).clear();
-    await new Promise((res, rej) => { tx.oncomplete = res; tx.onerror = rej; });
-  } catch (e) { console.error('[Storage] Failed to clear pre-keys:', e); }
-}
-
-// ── Passphrase storage (sessionStorage) ──
-
-export function getStoredPassphrase() {
-  return sessionStorage.getItem(PASSPHRASE_KEY);
-}
-
-export function storePassphrase(passphrase) {
-  sessionStorage.setItem(PASSPHRASE_KEY, passphrase);
-}
-
-export function clearStoredPassphrase() {
-  sessionStorage.removeItem(PASSPHRASE_KEY);
-}
-
-// ── Migration from localStorage ──
-
-export async function migrateFromLocalStorage() {
-  let migrated = false;
-
-  // Migrate pre-keys from old unified format: localStorage['e2e_prekeys']
-  // Old format: {"signed": {"keyId": N, "privateKey": "hex"}, "oneTime": {"1": "hex", "2": "hex"}}
-  const oldPreKeys = localStorage.getItem('e2e_prekeys');
-  if (oldPreKeys) {
-    try {
-      const data = JSON.parse(oldPreKeys);
-      if (data.signed?.privateKey) {
-        await storeSignedPreKey(data.signed.keyId, data.signed.privateKey);
-        console.log('[Storage] Migrated signed pre-key', data.signed.keyId);
-      }
-      if (data.oneTime) {
-        for (const [id, hex] of Object.entries(data.oneTime)) {
-          await storeOneTimePreKey(parseInt(id), hex);
-        }
-        console.log('[Storage] Migrated', Object.keys(data.oneTime).length, 'one-time pre-keys');
-      }
-      localStorage.removeItem('e2e_prekeys');
-      migrated = true;
-    } catch (e) {
-      console.error('[Storage] Pre-key migration failed:', e);
-    }
-  }
-
-  // Migrate passphrase from localStorage to sessionStorage
-  const oldPassphrase = localStorage.getItem('e2e_passphrase');
-  if (oldPassphrase) {
-    sessionStorage.setItem(PASSPHRASE_KEY, oldPassphrase);
-    localStorage.removeItem('e2e_passphrase');
-    console.log('[Storage] Migrated passphrase to sessionStorage');
-    migrated = true;
-  }
-
-  if (migrated) console.log('[Storage] Migration from localStorage complete');
-  return migrated;
-}
-
-// ── Full cleanup ──
-
-export async function clearAllStorage() {
-  clearStoredPassphrase();
-  await clearStoredPreKeys();
-  // Clean up any remaining localStorage artifacts
-  localStorage.removeItem('e2e_prekeys');
-  localStorage.removeItem('e2e_passphrase');
-}
-
-export async function hasStoredPreKeys() {
-  try {
-    const db = await getDB();
+    const db = await openDB();
     return new Promise((resolve) => {
-      const tx = db.transaction(STORES.SIGNED, 'readonly');
-      const req = tx.objectStore(STORES.SIGNED).count();
-      req.onsuccess = () => resolve(req.result > 0);
+      const tx = db.transaction(STORE.SIGNED, 'readonly');
+      const req = tx.objectStore(STORE.SIGNED).openCursor();
+      req.onsuccess = (e) => {
+        const cur = e.target.result;
+        if (!cur) resolve(false);
+        else if (cur.value.username === user) resolve(true);
+        else cur.continue();
+      };
       req.onerror = () => resolve(false);
     });
   } catch { return false; }
 }
 
-/**
- * Debug helper: log what's currently in storage.
- */
 export async function debugStorageContents() {
+  const user = getCurrentUser();
+  console.group('[Storage] Debug');
+  console.log('Current user:', user || '(none)');
+  console.log('Passphrase stored:', !!(user && await getStoredPassphrase(user)));
   try {
-    const db = await getDB();
-    for (const [label, name] of Object.entries(STORES)) {
-      const count = await new Promise(res => {
+    const db = await openDB();
+    for (const [label, name] of Object.entries(STORE)) {
+      if (name === STORE.META) continue;
+      const items = await new Promise(r => {
         const tx = db.transaction(name, 'readonly');
-        const req = tx.objectStore(name).count();
-        req.onsuccess = () => res(req.result);
-        req.onerror = () => res(-1);
+        const req = tx.objectStore(name).getAll();
+        req.onsuccess = () => r(req.result);
+        req.onerror = () => r([]);
       });
-      console.log(`[Storage] ${label}: ${count} keys in IndexedDB`);
+      const mine = user ? items.filter(i => i.username === user) : [];
+      console.log(`${label}: ${mine.length} user / ${items.length} total`);
     }
-    console.log(`[Storage] Passphrase in sessionStorage: ${!!sessionStorage.getItem(PASSPHRASE_KEY)}`);
-    console.log(`[Storage] Old e2e_prekeys in localStorage: ${!!localStorage.getItem('e2e_prekeys')}`);
-    console.log(`[Storage] Old e2e_passphrase in localStorage: ${!!localStorage.getItem('e2e_passphrase')}`);
-  } catch (e) { console.error('[Storage] Debug failed:', e); }
+  } catch (e) { console.log('IDB unavailable:', e.message); }
+  console.groupEnd();
+}
+
+/** Reset module-level DB singleton (for tests only). */
+export function _resetForTests() {
+  if (_db) { try { _db.close(); } catch {} }
+  _db = null;
+  _dbPromise = null;
 }

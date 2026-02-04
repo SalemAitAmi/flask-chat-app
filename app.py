@@ -889,5 +889,5 @@ def not_found(error):
 if __name__ == '__main__':
     args = get_args()
     if args.test_db:
-        print(f"🧪 Running with test database: {db_name}")
+        print(f"Running with test database: {db_name}")
     socketio.run(app, debug=True, host=args.host, port=args.port, allow_unsafe_werkzeug=True)
