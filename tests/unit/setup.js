@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
-import { vi, beforeEach } from 'vitest';
+import { vi, beforeEach, afterEach } from 'vitest';
 
+// Storage mocks
 let localStore = {};
 let sessionStore = {};
 
@@ -19,10 +20,12 @@ Object.defineProperty(global, 'localStorage', { value: makeStorageMock(localStor
 Object.defineProperty(global, 'sessionStorage', { value: makeStorageMock(sessionStore), writable: true });
 
 beforeEach(() => {
+  // Clear storage mocks before each test
   Object.keys(localStore).forEach(k => delete localStore[k]);
   Object.keys(sessionStore).forEach(k => delete sessionStore[k]);
 });
 
+// Crypto polyfill
 Object.defineProperty(global, 'crypto', {
   value: {
     getRandomValues: (arr) => {
@@ -32,9 +35,16 @@ Object.defineProperty(global, 'crypto', {
   }
 });
 
+// Text encoder/decoder
 global.TextEncoder = TextEncoder;
 global.TextDecoder = TextDecoder;
+
+// Base64
 global.btoa = (str) => Buffer.from(str, 'binary').toString('base64');
 global.atob = (str) => Buffer.from(str, 'base64').toString('binary');
+
+// Fetch mock
 global.fetch = vi.fn();
+
+// Performance
 if (!global.performance) global.performance = { now: () => Date.now() };

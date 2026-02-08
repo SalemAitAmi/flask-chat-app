@@ -33,7 +33,8 @@ export default defineConfig({
         'src/**/*.test.{js,jsx}',
         'node_modules/**'
       ],
-      reportsDirectory: './coverage'
+      reportsDirectory: './coverage',
+      reportOnFailure: true
     }
   }
 });

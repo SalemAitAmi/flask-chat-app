@@ -26,7 +26,8 @@ export class GroupChatCrypto {
     }
 
     this.conversations.set(groupId, {
-      groupId, myId, tree, messageCounter: 0, lastSyncVersion: tree.version
+      groupId, myId, tree, messageCounter: 0,
+      lastSyncVersion: tree.version
     });
 
     console.log(`[GroupCrypto] Group ${groupId} initialized:`, tree.getTreeSummary());
@@ -39,12 +40,18 @@ export class GroupChatCrypto {
 
   async joinGroup(groupId, treeState, myKeys) {
     console.log(`[GroupCrypto] Joining group ${groupId}`);
-    const tree = this.manager.processUpdate(groupId, treeState, myKeys);
-    this.conversations.set(groupId, {
-      groupId, myId: myKeys.memberId, tree, messageCounter: 0, lastSyncVersion: tree.version
-    });
-    console.log(`[GroupCrypto] Joined group ${groupId}:`, tree.getTreeSummary());
-    return { success: true, hasGroupSecret: tree.getGroupSecret() !== null };
+    try {
+      const tree = this.manager.processUpdate(groupId, treeState, myKeys);
+      this.conversations.set(groupId, {
+        groupId, myId: myKeys.memberId, tree,
+        messageCounter: 0, lastSyncVersion: tree.version
+      });
+      console.log(`[GroupCrypto] Joined group ${groupId}:`, tree.getTreeSummary());
+      return { success: true, hasGroupSecret: tree.getGroupSecret() !== null };
+    } catch (err) {
+      console.error(`[GroupCrypto] Failed to join group ${groupId}:`, err);
+      throw err;
+    }
   }
 
   encryptMessage(groupId, message) {
@@ -68,19 +75,37 @@ export class GroupChatCrypto {
     this.manager.handleMemberLeave(groupId, memberId);
   }
 
-  getTreeState(groupId) { return this.manager.exportTreeState(groupId); }
+  getTreeState(groupId) {
+    return this.manager.exportTreeState(groupId);
+  }
 
   processTreeUpdate(groupId, updateData, myKeys) {
-    this.manager.processUpdate(groupId, updateData, myKeys);
-    const conv = this.conversations.get(groupId);
-    if (conv) conv.lastSyncVersion = this.manager.getTree(groupId).version;
+    try {
+      this.manager.processUpdate(groupId, updateData, myKeys);
+      const conv = this.conversations.get(groupId);
+      if (conv) conv.lastSyncVersion = this.manager.getTree(groupId).version;
+    } catch (err) {
+      console.error(`[GroupCrypto] Tree update error for ${groupId}:`, err);
+    }
   }
 
   hasGroupSecret(groupId) {
-    return this.manager.getTree(groupId)?.getGroupSecret() !== null;
+    try {
+      const tree = this.manager.getTree(groupId);
+      if (!tree) return false;
+      return tree.getGroupSecret() !== null;
+    } catch {
+      return false;
+    }
   }
 
   getGroupSummary(groupId) {
-    return this.manager.getTree(groupId)?.getTreeSummary() || null;
+    try {
+      const tree = this.manager.getTree(groupId);
+      if (!tree) return null;
+      return tree.getTreeSummary();
+    } catch {
+      return null;
+    }
   }
 }

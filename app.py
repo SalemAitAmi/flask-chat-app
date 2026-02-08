@@ -7,7 +7,7 @@ import logging
 import argparse
 import base64
 import json
-from utils import setup_logging, get_key, get_utc_timestamp
+from utils import setup_logging, get_key, get_utc_timestamp, generate_key
 from db_management import ChatDatabase, db
 from werkzeug.security import check_password_hash
 from pathlib import Path
@@ -37,7 +37,7 @@ def get_args():
     return _args
 
 app = Flask(__name__)
-app.config['SECRET_KEY'] = get_key('secret.key')
+app.config['SECRET_KEY'] = generate_key().decode()
 
 # Configure SQLAlchemy
 # Use test database if --test_db flag is provided

@@ -7,8 +7,7 @@ async function freshDB() {
   sessionStorage.clear();
   await new Promise((ok, fail) => {
     const r = indexedDB.deleteDatabase('e2e-crypto-store');
-    r.onsuccess = ok;
-    r.onerror = fail;
+    r.onsuccess = ok; r.onerror = fail;
   });
 }
 
@@ -27,13 +26,11 @@ describe('CryptoManager', () => {
     });
 
     it('should return false for null username', async () => {
-      const result = await manager.initialize(null, () => Promise.resolve('pass'));
-      expect(result).toBe(false);
+      expect(await manager.initialize(null, () => Promise.resolve('pass'))).toBe(false);
     });
 
     it('should return false for empty username', async () => {
-      const result = await manager.initialize('', () => Promise.resolve('pass'));
-      expect(result).toBe(false);
+      expect(await manager.initialize('', () => Promise.resolve('pass'))).toBe(false);
     });
   });
 
@@ -87,13 +84,15 @@ describe('CryptoManager', () => {
     });
 
     it('should return DirectChatCrypto instance', () => {
-      expect(manager.getDirectCrypto()).toBeDefined();
-      expect(typeof manager.getDirectCrypto().encryptMessage).toBe('function');
+      const dc = manager.getDirectCrypto();
+      expect(dc).toBeDefined();
+      expect(typeof dc.encryptMessage).toBe('function');
     });
 
     it('should return GroupChatCrypto instance', () => {
-      expect(manager.getGroupCrypto()).toBeDefined();
-      expect(typeof manager.getGroupCrypto().encryptMessage).toBe('function');
+      const gc = manager.getGroupCrypto();
+      expect(gc).toBeDefined();
+      expect(typeof gc.encryptMessage).toBe('function');
     });
   });
 
@@ -106,8 +105,40 @@ describe('CryptoManager', () => {
 
   describe('Conversation Initialization', () => {
     it('should return false when manager not initialized', async () => {
-      const result = await manager.initializeConversation(123);
-      expect(result).toBe(false);
+      expect(await manager.initializeConversation(123)).toBe(false);
+    });
+  });
+
+  describe('Pending group join handling', () => {
+    it('should handle encryptMessage on pending group', async () => {
+      // Simulate a pending join conversation
+      manager.getAllConversations().set(42, {
+        isGroupChat: true,
+        pendingJoin: true,
+        joinError: 'missing pre-key',
+        participants: ['alice', 'bob']
+      });
+      await expect(manager.encryptMessage(42, 'test', 0)).rejects.toThrow('not ready');
+    });
+
+    it('should handle decryptMessage on pending group', () => {
+      manager.getAllConversations().set(42, {
+        isGroupChat: true,
+        pendingJoin: true,
+        participants: ['alice', 'bob']
+      });
+      expect(() => manager.decryptMessage(42, {})).toThrow('not ready');
+    });
+
+    it('should return errors for batch decrypt on pending group', async () => {
+      manager.getAllConversations().set(42, {
+        isGroupChat: true,
+        pendingJoin: true,
+        joinError: 'test error',
+        participants: ['alice', 'bob']
+      });
+      const results = await manager.decryptMessageBatch(42, [{ message: '{}' }]);
+      expect(results[0].error).toContain('test error');
     });
   });
 });
