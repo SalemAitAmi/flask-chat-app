@@ -27,7 +27,9 @@ export class GroupChatCrypto {
 
     this.conversations.set(groupId, {
       groupId, myId, tree, messageCounter: 0,
-      lastSyncVersion: tree.version
+      lastSyncVersion: tree.version,
+      // Plaintext message history for re-encryption: [{plaintext, counter}]
+      messageHistory: []
     });
 
     console.log(`[GroupCrypto] Group ${groupId} initialized:`, tree.getTreeSummary());
@@ -44,7 +46,8 @@ export class GroupChatCrypto {
       const tree = this.manager.processUpdate(groupId, treeState, myKeys);
       this.conversations.set(groupId, {
         groupId, myId: myKeys.memberId, tree,
-        messageCounter: 0, lastSyncVersion: tree.version
+        messageCounter: 0, lastSyncVersion: tree.version,
+        messageHistory: []
       });
       console.log(`[GroupCrypto] Joined group ${groupId}:`, tree.getTreeSummary());
       return { success: true, hasGroupSecret: tree.getGroupSecret() !== null };
@@ -57,7 +60,11 @@ export class GroupChatCrypto {
   encryptMessage(groupId, message) {
     const conv = this.conversations.get(groupId);
     if (!conv) throw new Error(`Group ${groupId} not initialized`);
-    return this.manager.encryptGroupMessage(groupId, message, conv.messageCounter++);
+    const encrypted = this.manager.encryptGroupMessage(groupId, message, conv.messageCounter);
+    // Record plaintext for potential re-encryption after membership change
+    conv.messageHistory.push({ plaintext: message, counter: conv.messageCounter });
+    conv.messageCounter++;
+    return encrypted;
   }
 
   decryptMessage(groupId, encryptedMessage) {
@@ -69,10 +76,70 @@ export class GroupChatCrypto {
     if (!conv) throw new Error(`Group ${groupId} not initialized`);
     const myPrivateKey = conv.tree.leaves.get(conv.myId)?.privateKey;
     await this.manager.handleMemberJoin(groupId, member, preKeyBundle, myPrivateKey);
+    // Tree epoch changed — re-encrypt all stored history
+    return this._reEncryptHistory(groupId);
   }
 
   removeMember(groupId, memberId) {
+    const conv = this.conversations.get(groupId);
+    if (!conv) throw new Error(`Group ${groupId} not initialized`);
     this.manager.handleMemberLeave(groupId, memberId);
+    // Tree epoch changed — re-encrypt all stored history
+    return this._reEncryptHistory(groupId);
+  }
+
+  /**
+   * Re-encrypt all stored message history under the new epoch's group secret.
+   * Returns the array of new encrypted message objects to be persisted server-side.
+   * @param {string} groupId
+   * @returns {Array} New encrypted messages
+   */
+  _reEncryptHistory(groupId) {
+    const conv = this.conversations.get(groupId);
+    if (!conv || conv.messageHistory.length === 0) return [];
+
+    try {
+      const reEncrypted = this.manager.reEncryptMessages(groupId, conv.messageHistory);
+      console.log(
+        `[GroupCrypto] Re-encrypted ${reEncrypted.length} messages for group ${groupId} ` +
+        `under epoch ${this.manager.getTree(groupId).getEpochVersion()}`
+      );
+      return reEncrypted;
+    } catch (err) {
+      console.error(`[GroupCrypto] Re-encryption failed for group ${groupId}:`, err);
+      return [];
+    }
+  }
+
+  /**
+   * Load message history from server records so re-encryption can work.
+   * Call this after decrypting existing messages on chat load.
+   * @param {string} groupId
+   * @param {Array<{plaintext: string, counter: number}>} messages
+   */
+  loadMessageHistory(groupId, messages) {
+    const conv = this.conversations.get(groupId);
+    if (!conv) return;
+    conv.messageHistory = messages.filter(m => m.plaintext != null);
+  }
+
+  /**
+   * Get the re-encrypted form of all messages under a specific epoch.
+   * Used when receiving a membership update from another member.
+   * @param {string} groupId
+   * @param {Array<{plaintext: string, counter: number}>} decryptedMessages
+   * @returns {Array} Re-encrypted messages under current epoch
+   */
+  reEncryptAfterUpdate(groupId, decryptedMessages) {
+    const conv = this.conversations.get(groupId);
+    if (!conv) throw new Error(`Group ${groupId} not initialized`);
+    // Merge with stored history (deduplicate by counter)
+    const byCounter = new Map(conv.messageHistory.map(m => [m.counter, m]));
+    for (const m of decryptedMessages) {
+      if (m.plaintext != null) byCounter.set(m.counter, m);
+    }
+    conv.messageHistory = Array.from(byCounter.values()).sort((a, b) => a.counter - b.counter);
+    return this._reEncryptHistory(groupId);
   }
 
   getTreeState(groupId) {

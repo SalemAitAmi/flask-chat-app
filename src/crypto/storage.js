@@ -1,138 +1,82 @@
 /**
  * IndexedDB-backed storage for E2E crypto materials.
  * 
- * Uses per-user object stores for complete isolation:
- * - `user:{username}:signed` - Signed pre-keys
- * - `user:{username}:onetime` - One-time pre-keys  
- * - `user:{username}:meta` - Passphrase and other metadata
- *
- * This ensures users cannot access each other's key material and
- * prevents any possibility of key overwrites between users.
+ * Uses a FIXED schema with a single store, using composite keys
+ * that include the username for complete isolation:
+ * - key format: `${username}:${type}:${id}`
+ * 
+ * This eliminates dynamic schema upgrades that caused VersionError
+ * when multiple tabs/users were active simultaneously.
  *
  * @module crypto/storage
  */
 
 const DB_NAME = 'e2e-crypto-store';
-const DB_VERSION = 4; // Increment for schema change
+const DB_VERSION = 1; // Fixed version - schema never changes
+const STORE_NAME = 'keystore'; // Single store for everything
 const USER_KEY = 'e2e_current_user';
 
 let _db = null;
 let _dbPromise = null;
 
-// Track which user stores have been created
-const _createdStores = new Set();
-
-function getStoreNames(username) {
-  return {
-    signed: `user:${username}:signed`,
-    onetime: `user:${username}:onetime`,
-    meta: `user:${username}:meta`
-  };
-}
-
 function openDB() {
   if (_db) return Promise.resolve(_db);
   if (_dbPromise) return _dbPromise;
-  
+
   _dbPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
-    
+
     req.onupgradeneeded = (e) => {
       const db = e.target.result;
-      // We don't create stores here - they're created dynamically per-user
-      // But we need to handle migration from old schema
-      
-      // Delete old shared stores if they exist
-      const oldStores = ['signedPreKeys', 'oneTimePreKeys', 'metadata', 'userData'];
-      for (const name of oldStores) {
-        if (db.objectStoreNames.contains(name)) {
-          db.deleteObjectStore(name);
-        }
+      // Create single store if it doesn't exist
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+      }
+      // Remove old per-user dynamic stores if migrating
+      const toDelete = [];
+      for (const name of db.objectStoreNames) {
+        if (name !== STORE_NAME) toDelete.push(name);
+      }
+      for (const name of toDelete) {
+        db.deleteObjectStore(name);
       }
     };
-    
+
     req.onsuccess = () => {
       _db = req.result;
+      // Handle unexpected version changes from other tabs
+      _db.onversionchange = () => {
+        _db.close();
+        _db = null;
+        _dbPromise = null;
+      };
       resolve(_db);
     };
-    
+
     req.onerror = () => {
       _dbPromise = null;
       reject(req.error);
     };
+
+    req.onblocked = () => {
+      console.warn('[Storage] DB open blocked - another tab may hold an old version');
+    };
   });
-  
+
   return _dbPromise;
 }
 
-/**
- * Ensure user-specific stores exist. Creates them if needed via version upgrade.
- */
-async function ensureUserStores(username) {
-  if (!username) throw new Error('[Storage] Username required');
-  
-  const stores = getStoreNames(username);
-  const storeKey = `${username}`;
-  
-  // Check if we've already created these stores in this session
-  if (_createdStores.has(storeKey)) {
-    return;
-  }
-  
-  const db = await openDB();
-  
-  // Check if stores already exist
-  const allExist = Object.values(stores).every(name => 
-    db.objectStoreNames.contains(name)
-  );
-  
-  if (allExist) {
-    _createdStores.add(storeKey);
-    return;
-  }
-  
-  // Need to create stores - requires version upgrade
-  const currentVersion = db.version;
-  db.close();
-  _db = null;
-  _dbPromise = null;
-  
-  await new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, currentVersion + 1);
-    
-    req.onupgradeneeded = (e) => {
-      const upgradeDb = e.target.result;
-      for (const storeName of Object.values(stores)) {
-        if (!upgradeDb.objectStoreNames.contains(storeName)) {
-          upgradeDb.createObjectStore(storeName, { keyPath: 'id' });
-        }
-      }
-    };
-    
-    req.onsuccess = () => {
-      _db = req.result;
-      _createdStores.add(storeKey);
-      resolve();
-    };
-    
-    req.onerror = () => reject(req.error);
-  });
+function makeKey(username, type, id) {
+  return `${username}:${type}:${id}`;
 }
 
-async function op(storeName, mode, fn) {
+async function op(mode, fn) {
   const db = await openDB();
-  
-  // Verify store exists
-  if (!db.objectStoreNames.contains(storeName)) {
-    throw new Error(`[Storage] Store ${storeName} does not exist`);
-  }
-  
   return new Promise((resolve, reject) => {
     try {
-      const tx = db.transaction(storeName, mode);
-      const store = tx.objectStore(storeName);
+      const tx = db.transaction(STORE_NAME, mode);
+      const store = tx.objectStore(STORE_NAME);
       const req = fn(store);
-      
       if (req) {
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
@@ -163,24 +107,20 @@ export function getCurrentUser() {
   return sessionStorage.getItem(USER_KEY);
 }
 
-// ── Passphrase (IndexedDB — persists across sessions, per-user store) ──
+// ── Passphrase ──
 
 export async function storePassphrase(passphrase, username) {
   if (!passphrase) return;
   const user = requireUser(username);
-  await ensureUserStores(user);
-  const stores = getStoreNames(user);
-  await op(stores.meta, 'readwrite', s =>
-    s.put({ id: 'passphrase', value: passphrase })
+  await op('readwrite', s =>
+    s.put({ id: makeKey(user, 'meta', 'passphrase'), value: passphrase })
   );
 }
 
 export async function getStoredPassphrase(username) {
-  const user = requireUser(username);
   try {
-    await ensureUserStores(user);
-    const stores = getStoreNames(user);
-    const rec = await op(stores.meta, 'readonly', s => s.get('passphrase'));
+    const user = requireUser(username);
+    const rec = await op('readonly', s => s.get(makeKey(user, 'meta', 'passphrase')));
     return rec?.value ?? null;
   } catch {
     return null;
@@ -191,45 +131,38 @@ export async function clearStoredPassphrase(username) {
   try {
     const user = username || getCurrentUser();
     if (!user) return;
-    await ensureUserStores(user);
-    const stores = getStoreNames(user);
-    await op(stores.meta, 'readwrite', s => s.delete('passphrase'));
+    await op('readwrite', s => s.delete(makeKey(user, 'meta', 'passphrase')));
   } catch (e) {
     console.error('[Storage] clearStoredPassphrase:', e);
   }
 }
 
-// ── Pre-key storage (IndexedDB, per-user stores) ──
+// ── Pre-key storage ──
 
 export async function storeSignedPreKey(keyId, privateKeyHex, username) {
   const user = requireUser(username);
-  await ensureUserStores(user);
-  const stores = getStoreNames(user);
-  await op(stores.signed, 'readwrite', s =>
-    s.put({ id: Number(keyId), keyId: Number(keyId), privateKey: privateKeyHex })
+  await op('readwrite', s =>
+    s.put({ id: makeKey(user, 'signed', Number(keyId)), keyId: Number(keyId), privateKey: privateKeyHex })
   );
 }
 
 export async function storeOneTimePreKey(keyId, privateKeyHex, username) {
   const user = requireUser(username);
-  await ensureUserStores(user);
-  const stores = getStoreNames(user);
-  await op(stores.onetime, 'readwrite', s =>
-    s.put({ id: Number(keyId), keyId: Number(keyId), privateKey: privateKeyHex })
+  await op('readwrite', s =>
+    s.put({ id: makeKey(user, 'onetime', Number(keyId)), keyId: Number(keyId), privateKey: privateKeyHex })
   );
 }
 
 export async function storePreKeysLocally(signedPreKey, oneTimePreKeys, bytesToHexFn, username) {
   const user = requireUser(username);
-  await ensureUserStores(user);
-  
+
   if (signedPreKey) {
     const hex = typeof signedPreKey.privateKey === 'string'
       ? signedPreKey.privateKey : bytesToHexFn(signedPreKey.privateKey);
     await storeSignedPreKey(signedPreKey.keyId, hex, user);
   }
-  
-  if (oneTimePreKeys && oneTimePreKeys.length > 0) {
+
+  if (oneTimePreKeys?.length > 0) {
     for (const k of oneTimePreKeys) {
       const hex = typeof k.privateKey === 'string'
         ? k.privateKey : bytesToHexFn(k.privateKey);
@@ -240,13 +173,10 @@ export async function storePreKeysLocally(signedPreKey, oneTimePreKeys, bytesToH
 
 export async function getStoredPrivateKey(type, keyId, hexToBytesFn, username) {
   if (keyId == null) return null;
-  const user = requireUser(username);
-  
   try {
-    await ensureUserStores(user);
-    const stores = getStoreNames(user);
-    const storeName = type === 'signed' ? stores.signed : stores.onetime;
-    const rec = await op(storeName, 'readonly', s => s.get(Number(keyId)));
+    const user = requireUser(username);
+    const storeType = type === 'signed' ? 'signed' : 'onetime';
+    const rec = await op('readonly', s => s.get(makeKey(user, storeType, Number(keyId))));
     return rec?.privateKey ? hexToBytesFn(rec.privateKey) : null;
   } catch (e) {
     console.error(`[Storage] get ${type} key ${keyId}:`, e);
@@ -255,11 +185,9 @@ export async function getStoredPrivateKey(type, keyId, hexToBytesFn, username) {
 }
 
 export async function removeUsedOneTimeKey(keyId, username) {
-  const user = requireUser(username);
   try {
-    await ensureUserStores(user);
-    const stores = getStoreNames(user);
-    await op(stores.onetime, 'readwrite', s => s.delete(Number(keyId)));
+    const user = requireUser(username);
+    await op('readwrite', s => s.delete(makeKey(user, 'onetime', Number(keyId))));
   } catch (e) {
     console.error(`[Storage] remove OTK ${keyId}:`, e);
   }
@@ -268,36 +196,36 @@ export async function removeUsedOneTimeKey(keyId, username) {
 // ── Query helpers ──
 
 export async function getOneTimePreKeyCount(username) {
-  const user = requireUser(username);
   try {
-    await ensureUserStores(user);
-    const stores = getStoreNames(user);
-    return await op(stores.onetime, 'readonly', s => s.count());
+    const user = requireUser(username);
+    const prefix = makeKey(user, 'onetime', '');
+    const all = await op('readonly', s => s.getAll());
+    return (all || []).filter(r => r.id.startsWith(prefix)).length;
   } catch {
     return 0;
   }
 }
 
 export async function getStoredKeyIds(type, username) {
-  const user = requireUser(username);
   try {
-    await ensureUserStores(user);
-    const stores = getStoreNames(user);
-    const storeName = type === 'signed' ? stores.signed : stores.onetime;
-    const all = await op(storeName, 'readonly', s => s.getAll());
-    return (all || []).map(r => r.keyId);
+    const user = requireUser(username);
+    const storeType = type === 'signed' ? 'signed' : 'onetime';
+    const prefix = makeKey(user, storeType, '');
+    const all = await op('readonly', s => s.getAll());
+    return (all || [])
+      .filter(r => r.id.startsWith(prefix))
+      .map(r => r.keyId);
   } catch {
     return [];
   }
 }
 
 export async function hasStoredPreKeys(username) {
-  const user = requireUser(username);
   try {
-    await ensureUserStores(user);
-    const stores = getStoreNames(user);
-    const count = await op(stores.signed, 'readonly', s => s.count());
-    return count > 0;
+    const user = requireUser(username);
+    const prefix = makeKey(user, 'signed', '');
+    const all = await op('readonly', s => s.getAll());
+    return (all || []).some(r => r.id.startsWith(prefix));
   } catch {
     return false;
   }
@@ -306,18 +234,23 @@ export async function hasStoredPreKeys(username) {
 // ── Cleanup ──
 
 export async function clearUserPreKeys(username) {
-  const user = requireUser(username);
   try {
-    await ensureUserStores(user);
-    const stores = getStoreNames(user);
-    await op(stores.signed, 'readwrite', s => s.clear());
-    await op(stores.onetime, 'readwrite', s => s.clear());
+    const user = requireUser(username);
+    const all = await op('readonly', s => s.getAll());
+    const signedPrefix = makeKey(user, 'signed', '');
+    const onetimePrefix = makeKey(user, 'onetime', '');
+    const toDelete = (all || [])
+      .filter(r => r.id.startsWith(signedPrefix) || r.id.startsWith(onetimePrefix))
+      .map(r => r.id);
+    for (const id of toDelete) {
+      await op('readwrite', s => s.delete(id));
+    }
   } catch (e) {
     console.error('[Storage] clearUserPreKeys:', e);
   }
 }
 
-/** Logout: clear session marker only. Pre-keys + passphrase persist in user's stores. */
+/** Logout: clear session marker only. Pre-keys + passphrase persist. */
 export function clearSessionData() {
   setCurrentUser(null);
 }
@@ -326,14 +259,14 @@ export function clearSessionData() {
 export async function clearAllStorage(username) {
   const user = username || getCurrentUser();
   setCurrentUser(null);
-  
   if (user) {
     try {
-      await ensureUserStores(user);
-      const stores = getStoreNames(user);
-      await op(stores.signed, 'readwrite', s => s.clear());
-      await op(stores.onetime, 'readwrite', s => s.clear());
-      await op(stores.meta, 'readwrite', s => s.clear());
+      const all = await op('readonly', s => s.getAll());
+      const prefix = `${user}:`;
+      const toDelete = (all || []).filter(r => r.id.startsWith(prefix)).map(r => r.id);
+      for (const id of toDelete) {
+        await op('readwrite', s => s.delete(id));
+      }
     } catch (e) {
       console.error('[Storage] clearAllStorage:', e);
     }
@@ -346,28 +279,16 @@ export async function debugStorageContents() {
   const user = getCurrentUser();
   console.group('[Storage] Debug');
   console.log('Current user:', user || '(none)');
-  
   try {
     const db = await openDB();
     console.log('DB version:', db.version);
-    console.log('All stores:', Array.from(db.objectStoreNames));
-    
     if (user) {
-      await ensureUserStores(user);
-      const stores = getStoreNames(user);
-      
       const passphrase = await getStoredPassphrase(user);
       console.log('Passphrase stored:', !!passphrase);
-      
-      const signedCount = await op(stores.signed, 'readonly', s => s.count());
-      const otCount = await op(stores.onetime, 'readonly', s => s.count());
-      console.log(`Signed pre-keys: ${signedCount}`);
+      const signedIds = await getStoredKeyIds('signed', user);
+      const otCount = await getOneTimePreKeyCount(user);
+      console.log(`Signed pre-keys: ${signedIds.length}`, signedIds);
       console.log(`One-time pre-keys: ${otCount}`);
-      
-      if (signedCount > 0) {
-        const signedIds = await getStoredKeyIds('signed', user);
-        console.log('Signed key IDs:', signedIds);
-      }
     }
   } catch (e) {
     console.log('Error:', e.message);
@@ -382,12 +303,10 @@ export function _resetForTests() {
   }
   _db = null;
   _dbPromise = null;
-  _createdStores.clear();
 }
 
-/** 
- * Delete all IndexedDB data (for tests only). 
- * Call this only when you need a completely fresh database.
+/**
+ * Delete all IndexedDB data (for tests only).
  */
 export async function _deleteDatabase() {
   if (_db) {
@@ -395,8 +314,7 @@ export async function _deleteDatabase() {
   }
   _db = null;
   _dbPromise = null;
-  _createdStores.clear();
-  
+
   await new Promise((resolve, reject) => {
     const req = indexedDB.deleteDatabase(DB_NAME);
     req.onsuccess = () => resolve();

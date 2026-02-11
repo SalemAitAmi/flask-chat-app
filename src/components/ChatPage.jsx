@@ -116,7 +116,14 @@ export default function ChatPage({ chatId, navigate }) {
     setTimeout(() => { if (containerRef.current) containerRef.current.scrollTop = containerRef.current.scrollHeight; }, 50);
   }, [chatId, cryptoManager]);
 
-  useWebSocket(chatId, handleNewMessage);
+  const handleMessagesReencrypted = useCallback(async () => {
+    // Another member performed re-encryption after a membership change.
+    // Reload all messages from server so we decrypt under the new epoch.
+    console.log('[ChatPage] Reloading after re-encryption');
+    await loadChatData();
+  }, [loadChatData]);
+
+  useWebSocket(chatId, handleNewMessage, handleMessagesReencrypted);
 
   const handleSend = async (e) => {
     e.preventDefault();

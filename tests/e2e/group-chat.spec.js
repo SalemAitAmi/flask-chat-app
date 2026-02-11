@@ -19,28 +19,21 @@ async function waitForPreKeysStored(page, username, timeout = 60000) {
           req.onerror = () => reject(req.error);
         });
         
-        const signedStore = `user:${user}:signed`;
-        const otStore = `user:${user}:onetime`;
-        
-        if (!db.objectStoreNames.contains(signedStore) ||
-            !db.objectStoreNames.contains(otStore)) {
+        const storeName = 'keystore';
+        if (!db.objectStoreNames.contains(storeName)) {
           db.close();
           return { signedCount: 0, otCount: 0 };
         }
         
-        const signedCount = await new Promise(r => {
-          const tx = db.transaction(signedStore, 'readonly');
-          const req = tx.objectStore(signedStore).count();
-          req.onsuccess = () => r(req.result);
-          req.onerror = () => r(0);
+        const all = await new Promise(r => {
+          const tx = db.transaction(storeName, 'readonly');
+          const req = tx.objectStore(storeName).getAll();
+          req.onsuccess = () => r(req.result || []);
+          req.onerror = () => r([]);
         });
         
-        const otCount = await new Promise(r => {
-          const tx = db.transaction(otStore, 'readonly');
-          const req = tx.objectStore(otStore).count();
-          req.onsuccess = () => r(req.result);
-          req.onerror = () => r(0);
-        });
+        const signedCount = all.filter(r => r.id?.startsWith(`${user}:signed:`)).length;
+        const otCount = all.filter(r => r.id?.startsWith(`${user}:onetime:`)).length;
         
         db.close();
         return { signedCount, otCount };

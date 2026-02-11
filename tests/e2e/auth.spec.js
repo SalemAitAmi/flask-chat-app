@@ -12,7 +12,7 @@ async function waitForCryptoReady(page, timeout = 30000) {
 
 /**
  * Wait for pre-key generation to complete by checking IndexedDB.
- * Uses the new per-user store naming convention.
+ * Uses the new single-store schema with composite keys.
  */
 async function waitForPreKeysStored(page, username, timeout = 60000) {
   const startTime = Date.now();
@@ -27,32 +27,30 @@ async function waitForPreKeysStored(page, username, timeout = 60000) {
           req.onerror = () => reject(req.error);
         });
         
-        const signedStoreName = `user:${user}:signed`;
-        const otStoreName = `user:${user}:onetime`;
+        const storeName = 'keystore';
         
-        // Check if stores exist
-        if (!db.objectStoreNames.contains(signedStoreName) ||
-            !db.objectStoreNames.contains(otStoreName)) {
+        // Check if store exists
+        if (!db.objectStoreNames.contains(storeName)) {
           db.close();
-          return { signedCount: 0, otCount: 0, storesExist: false };
+          return { signedCount: 0, otCount: 0, storeExists: false };
         }
         
-        const signedCount = await new Promise((resolve) => {
-          const tx = db.transaction(signedStoreName, 'readonly');
-          const req = tx.objectStore(signedStoreName).count();
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => resolve(0);
+        // Get all records and filter by user prefix
+        const all = await new Promise((resolve) => {
+          const tx = db.transaction(storeName, 'readonly');
+          const req = tx.objectStore(storeName).getAll();
+          req.onsuccess = () => resolve(req.result || []);
+          req.onerror = () => resolve([]);
         });
         
-        const otCount = await new Promise((resolve) => {
-          const tx = db.transaction(otStoreName, 'readonly');
-          const req = tx.objectStore(otStoreName).count();
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => resolve(0);
-        });
+        const signedPrefix = `${user}:signed:`;
+        const otPrefix = `${user}:onetime:`;
+        
+        const signedCount = all.filter(r => r.id && r.id.startsWith(signedPrefix)).length;
+        const otCount = all.filter(r => r.id && r.id.startsWith(otPrefix)).length;
         
         db.close();
-        return { signedCount, otCount, storesExist: true };
+        return { signedCount, otCount, storeExists: true };
       } catch (e) {
         return { signedCount: 0, otCount: 0, error: e.message };
       }
@@ -226,14 +224,14 @@ test.describe('Authentication', () => {
     await waitForCryptoReady(page);
   });
 
-  test('pre-keys are stored in user-specific stores', async ({ page }) => {
+  test('pre-keys are stored in user-namespaced keys', async ({ page }) => {
     const username = `prekey_store_${Date.now()}`;
     const password = 'prekey123';
     const e2ePassphrase = 'prekey_e2e_456';
 
     await registerAndWaitForPreKeys(page, { username, password, e2ePassphrase });
 
-    // Verify the per-user stores exist and have data
+    // Verify the single store exists with user-namespaced keys
     const storeInfo = await page.evaluate(async (user) => {
       const db = await new Promise((resolve, reject) => {
         const req = indexedDB.open('e2e-crypto-store');
@@ -241,60 +239,44 @@ test.describe('Authentication', () => {
         req.onerror = () => reject(req.error);
       });
       
-      const signedStore = `user:${user}:signed`;
-      const otStore = `user:${user}:onetime`;
-      const metaStore = `user:${user}:meta`;
-      
+      const storeName = 'keystore';
       const storeNames = Array.from(db.objectStoreNames);
       
-      let signedCount = 0, otCount = 0, hasPassphrase = false;
-      
-      if (storeNames.includes(signedStore)) {
-        signedCount = await new Promise(r => {
-          const tx = db.transaction(signedStore, 'readonly');
-          const req = tx.objectStore(signedStore).count();
-          req.onsuccess = () => r(req.result);
-          req.onerror = () => r(0);
-        });
+      if (!storeNames.includes(storeName)) {
+        db.close();
+        return { storeExists: false, signedCount: 0, otCount: 0, hasPassphrase: false };
       }
       
-      if (storeNames.includes(otStore)) {
-        otCount = await new Promise(r => {
-          const tx = db.transaction(otStore, 'readonly');
-          const req = tx.objectStore(otStore).count();
-          req.onsuccess = () => r(req.result);
-          req.onerror = () => r(0);
-        });
-      }
+      const all = await new Promise(r => {
+        const tx = db.transaction(storeName, 'readonly');
+        const req = tx.objectStore(storeName).getAll();
+        req.onsuccess = () => r(req.result || []);
+        req.onerror = () => r([]);
+      });
       
-      if (storeNames.includes(metaStore)) {
-        const passRec = await new Promise(r => {
-          const tx = db.transaction(metaStore, 'readonly');
-          const req = tx.objectStore(metaStore).get('passphrase');
-          req.onsuccess = () => r(req.result);
-          req.onerror = () => r(null);
-        });
-        hasPassphrase = !!passRec?.value;
-      }
+      const signedPrefix = `${user}:signed:`;
+      const otPrefix = `${user}:onetime:`;
+      const metaKey = `${user}:meta:passphrase`;
+      
+      const signedCount = all.filter(r => r.id?.startsWith(signedPrefix)).length;
+      const otCount = all.filter(r => r.id?.startsWith(otPrefix)).length;
+      const hasPassphrase = all.some(r => r.id === metaKey && r.value);
       
       db.close();
       
       return {
-        storeNames,
-        userStoresExist: storeNames.includes(signedStore) && 
-                         storeNames.includes(otStore) && 
-                         storeNames.includes(metaStore),
+        storeExists: true,
         signedCount,
         otCount,
         hasPassphrase
       };
     }, username);
 
-    expect(storeInfo.userStoresExist).toBe(true);
+    expect(storeInfo.storeExists).toBe(true);
     expect(storeInfo.signedCount).toBeGreaterThan(0);
     expect(storeInfo.otCount).toBeGreaterThan(0);
     expect(storeInfo.hasPassphrase).toBe(true);
     
-    console.log(`[Test] User stores: ${storeInfo.signedCount} signed, ${storeInfo.otCount} OTK, passphrase: ${storeInfo.hasPassphrase}`);
+    console.log(`[Test] User keys: ${storeInfo.signedCount} signed, ${storeInfo.otCount} OTK, passphrase: ${storeInfo.hasPassphrase}`);
   });
 });

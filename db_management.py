@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import List, Dict, Optional
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import func, desc
+import json
 
 
 db = SQLAlchemy()
@@ -1317,3 +1318,53 @@ class ChatDatabase:
             logging.error(f"Error appending message to conversation {conversation_id}: {e}")
             db.session.rollback()
             return False
+        
+    def replaceMessagesByCounter(self, conversation_id: int, messages: list) -> int:
+        """
+        Replace message ciphertexts for a conversation by counter value.
+        Used after group membership changes when history is re-encrypted.
+
+        Args:
+            conversation_id: The conversation ID
+            messages: List of dicts with 'counter' and encrypted message fields
+
+        Returns:
+            Number of messages successfully updated
+        """
+        try:
+            updated = 0
+            for msg_data in messages:
+                counter = msg_data.get('counter')
+                if counter is None:
+                    continue
+
+                # Build the new encrypted message JSON (exclude non-crypto fields)
+                encrypted = {
+                    k: v for k, v in msg_data.items()
+                    if k in ('ciphertext', 'nonce', 'algorithm',
+                             'groupId', 'treeVersion', 'epochVersion', 'counter')
+                }
+                new_json = json.dumps(encrypted)
+
+                msg = Message.query.filter_by(
+                    conversation_id=conversation_id,
+                    message_counter=counter
+                ).first()
+
+                if msg:
+                    msg.message = new_json
+                    updated += 1
+
+            if updated > 0:
+                db.session.commit()
+                logging.debug(
+                    f"Replaced {updated} message ciphertexts in conversation {conversation_id}"
+                )
+            return updated
+
+        except Exception as e:
+            logging.error(
+                f"Error replacing messages in conversation {conversation_id}: {e}"
+            )
+            db.session.rollback()
+            return 0

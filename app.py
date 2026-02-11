@@ -510,6 +510,48 @@ def get_group_tree_state(chat_id):
     except Exception as e:
         logging.error(f"Error getting group tree state: {e}")
         return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
+    
+@app.route('/api/group/reencrypt_messages', methods=['POST'])
+@login_required
+def reencrypt_group_messages():
+    """Replace stored message ciphertexts with re-encrypted versions after membership change."""
+    try:
+        data = request.json
+        chat_id = data.get('chat_id')
+        messages = data.get('messages', [])
+
+        if not chat_id or not messages:
+            return jsonify({'status': 'BAD', 'message': 'Missing required fields'}), 400
+
+        user_chats = get_chatdb().getUserChats(session['username'])
+        if chat_id not in user_chats:
+            return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
+
+        # Replace ciphertexts by counter
+        success_count = get_chatdb().replaceMessagesByCounter(chat_id, messages)
+
+        logging.info(
+            f"Re-encrypted {success_count}/{len(messages)} messages in chat {chat_id} "
+            f"by {session['username']}"
+        )
+
+        # Notify other members that messages have been re-encrypted
+        socketio.emit(
+            'messages_reencrypted',
+            {
+                'chat_id': chat_id,
+                'updated_by': session['username'],
+                'message_count': success_count
+            },
+            room=f'chat_{chat_id}',
+            skip_sid=active_users.get(session['username'])
+        );
+
+        return jsonify({'status': 'OK', 'updated_count': success_count})
+
+    except Exception as e:
+        logging.error(f"Error re-encrypting messages: {e}")
+        return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
 
 
 # ============================================================================

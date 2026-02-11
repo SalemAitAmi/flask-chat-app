@@ -30,6 +30,9 @@ export class TBGDHTree {
   constructor(groupId) {
     this.groupId = groupId;
     this.version = 0;
+    // epochVersion only increments on membership changes (add/remove).
+    // Used for key derivation so structural-only changes don't invalidate keys.
+    this.epochVersion = 0;
     this.root = null;
     this.leaves = new Map();
     this.nodes = new Map();
@@ -103,6 +106,7 @@ export class TBGDHTree {
 
     this.root = this._buildTreeRecursive(leafNodes, leafNodes.length);
     this.version++;
+    // Initial build is epoch 0
     this._deriveGroupSecret();
     return this.root;
   }
@@ -246,12 +250,7 @@ export class TBGDHTree {
     return proxy;
   }
 
-  /**
-   * Verify and integrate a proxy branch. No fallbacks - if required keys are
-   * missing, this will throw an error.
-   */
   verifyAndIntegrateProxy(proxyData, myKeys) {
-    // Ensure ephemeralPublicKey is Uint8Array
     let ephemeralPublic = proxyData.ephemeralPublicKey;
     if (typeof ephemeralPublic === 'string') {
       ephemeralPublic = hexToBytes(ephemeralPublic);
@@ -260,15 +259,12 @@ export class TBGDHTree {
       throw new Error('Invalid ephemeral public key in proxy data');
     }
 
-    // Validate required keys - NO FALLBACKS
     if (!myKeys.identityPrivate) {
       throw new Error('Identity private key is required for proxy verification');
     }
 
-    // DH1: Always with identity key
     const dh1 = x25519.getSharedSecret(myKeys.identityPrivate, ephemeralPublic);
 
-    // DH2: Must use signed pre-key if the proxy was created with one
     let dh2;
     if (proxyData.usedSignedPreKeyId != null) {
       if (!myKeys.signedPreKeyPrivate) {
@@ -280,11 +276,9 @@ export class TBGDHTree {
       }
       dh2 = x25519.getSharedSecret(myKeys.signedPreKeyPrivate, ephemeralPublic);
     } else {
-      // No signed pre-key was used, use identity key for DH2
       dh2 = x25519.getSharedSecret(myKeys.identityPrivate, ephemeralPublic);
     }
 
-    // DH3: One-time pre-key if used
     let combinedDH;
     if (proxyData.usedPreKeyId != null) {
       if (!myKeys.oneTimePreKeyPrivate) {
@@ -314,7 +308,6 @@ export class TBGDHTree {
       `${this.groupId}:${proxyData.targetMemberId}:${proxyData.timestamp}`
     );
 
-    // Ensure encryptedBranchKey and nonce are Uint8Array
     let encryptedBranchKey = proxyData.encryptedBranchKey;
     if (typeof encryptedBranchKey === 'string') {
       encryptedBranchKey = new Uint8Array(
@@ -377,8 +370,9 @@ export class TBGDHTree {
       return;
     }
     try {
+      // Use epochVersion (membership epoch) not version (structural counter)
       const info = new TextEncoder().encode(
-        `${GROUP_SECRET_CONTEXT}:${this.groupId}:${this.version}`
+        `${GROUP_SECRET_CONTEXT}:${this.groupId}:${this.epochVersion}`
       );
       this.groupSecret = hkdf(
         sha256, this.root.privateKey, new Uint8Array(0), info, 32
@@ -391,12 +385,40 @@ export class TBGDHTree {
 
   getGroupSecret() { return this.groupSecret; }
 
+  /**
+   * Get the current epoch version (for use in message encryption AAD).
+   */
+  getEpochVersion() { return this.epochVersion; }
+
   deriveMessageKey(counter) {
     if (!this.groupSecret) throw new Error('Group secret not available');
+    // Use epochVersion so message keys are stable within an epoch
     const info = new TextEncoder().encode(
-      `${MESSAGE_KEY_CONTEXT}:${this.groupId}:${this.version}:${counter}`
+      `${MESSAGE_KEY_CONTEXT}:${this.groupId}:${this.epochVersion}:${counter}`
     );
     return hkdf(sha256, this.groupSecret, new Uint8Array(0), info, 32);
+  }
+
+  /**
+   * Derive a message key for a specific epoch.
+   * Used during decryption to handle messages before re-encryption completes.
+   * Requires the group secret to be derivable from the current root key at that epoch.
+   * After a membership change the old epoch's secret cannot be rederived from the
+   * new root — this is intentional. Once re-encryption is complete, all messages
+   * carry the current epochVersion and this falls back to the normal path.
+   */
+  deriveMessageKeyForEpoch(counter, epoch) {
+    if (!this.groupSecret) throw new Error('Group secret not available');
+    // If the requested epoch matches current, use normal derivation
+    if (epoch === this.epochVersion) {
+      return this.deriveMessageKey(counter);
+    }
+    // Cannot derive keys for old epochs after membership change —
+    // this path should only be hit if re-encryption hasn't completed yet.
+    throw new Error(
+      `Cannot derive key for epoch ${epoch}: current epoch is ${this.epochVersion}. ` +
+      `Message history must be re-encrypted after membership changes.`
+    );
   }
 
   addMember(member) {
@@ -421,6 +443,7 @@ export class TBGDHTree {
       this.leaves.set(member.id, newLeaf);
       this.nodes.set(newLeaf.nodeId, newLeaf);
       this.version++;
+      this.epochVersion++;
       this._deriveGroupSecret();
       return newLeaf;
     }
@@ -455,6 +478,9 @@ export class TBGDHTree {
     this.nodes.set(newLeaf.nodeId, newLeaf);
     this._recomputePathToRoot(newLeaf);
     this.version++;
+    // Membership changed — new epoch
+    this.epochVersion++;
+    this._deriveGroupSecret();
     return newLeaf;
   }
 
@@ -476,6 +502,7 @@ export class TBGDHTree {
       this.nodes.delete(leaf.nodeId);
       this.groupSecret = null;
       this.version++;
+      this.epochVersion++;
       return;
     }
 
@@ -497,6 +524,9 @@ export class TBGDHTree {
     this.proxyBranches.delete(memberId);
     this._recomputePathToRoot(sibling);
     this.version++;
+    // Membership changed — new epoch
+    this.epochVersion++;
+    this._deriveGroupSecret();
   }
 
   serialize(includePrivate = false) {
@@ -516,6 +546,7 @@ export class TBGDHTree {
     return {
       groupId: this.groupId,
       version: this.version,
+      epochVersion: this.epochVersion,
       tbgdhVersion: TBGDH_VERSION,
       creatorId: this.creatorId,
       root: serializeNode(this.root),
@@ -527,6 +558,7 @@ export class TBGDHTree {
   static deserialize(data) {
     const tree = new TBGDHTree(data.groupId);
     tree.version = data.version;
+    tree.epochVersion = data.epochVersion ?? 0;
     tree.creatorId = data.creatorId;
     tree.nextNodeId = data.nextNodeId;
 
@@ -575,6 +607,7 @@ export class TBGDHTree {
     const counts = countNodes(this.root);
     return {
       groupId: this.groupId, version: this.version,
+      epochVersion: this.epochVersion,
       memberCount: this.leaves.size,
       proxyCount: this.proxyBranches.size,
       hasGroupSecret: this.groupSecret !== null,

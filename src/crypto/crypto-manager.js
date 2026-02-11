@@ -97,8 +97,7 @@ export function createCryptoManager() {
         );
         if (!keys.signedPreKeyPrivate) {
           console.error(
-            `[CryptoManager] Missing signed pre-key private for ID ${spkId}. ` +
-            `This will cause proxy verification to fail.`
+            `[CryptoManager] Missing signed pre-key private for ID ${spkId}.`
           );
         }
       }
@@ -109,8 +108,7 @@ export function createCryptoManager() {
         );
         if (!keys.oneTimePreKeyPrivate) {
           console.error(
-            `[CryptoManager] Missing one-time pre-key private for ID ${otkId}. ` +
-            `This will cause proxy verification to fail.`
+            `[CryptoManager] Missing one-time pre-key private for ID ${otkId}.`
           );
         }
       }
@@ -157,14 +155,12 @@ export function createCryptoManager() {
         const proxy = treeState.tree?.proxyBranches?.[username];
         const myKeys = await loadProxyKeys(proxy, username);
 
-        // Verify we have the required keys before attempting join
         if (proxy) {
           if (proxy.usedSignedPreKeyId != null && !myKeys.signedPreKeyPrivate) {
             console.error(
               `[CryptoManager] Cannot join group ${chat.id}: missing signed pre-key ` +
-              `${proxy.usedSignedPreKeyId}. Pre-keys may not have been generated yet.`
+              `${proxy.usedSignedPreKeyId}.`
             );
-            // Store conversation as pending so we can retry later
             const conv = {
               isGroupChat: true,
               participants: chat.participants.map(p => p.username),
@@ -238,6 +234,23 @@ export function createCryptoManager() {
         lastMessage: lastDec
       };
       state.conversations.set(chat.id, conv);
+
+      // Decrypt all messages and load into group crypto for re-encryption capability
+      if (chat.messages?.length > 0) {
+        const decryptedHistory = [];
+        for (const m of chat.messages) {
+          if (!m.message) continue;
+          try {
+            const enc = JSON.parse(m.message);
+            const plaintext = groupCrypto.decryptMessage(chat.id.toString(), enc);
+            decryptedHistory.push({ plaintext, counter: enc.counter });
+          } catch {
+            // Skip undecryptable messages
+          }
+        }
+        groupCrypto.loadMessageHistory(chat.id.toString(), decryptedHistory);
+      }
+
       return conv;
     } catch (err) {
       console.error('[CryptoManager] Group chat init error:', err);
@@ -249,6 +262,29 @@ export function createCryptoManager() {
     return (chat.participants.length > 2 || chat.type === 'group')
       ? initGroupChat(chat, username)
       : initDirectChat(chat, username);
+  }
+
+  /**
+   * Persist re-encrypted messages back to the server.
+   * Called after addMember or removeMember triggers re-encryption.
+   */
+  async function persistReEncryptedMessages(chatId, reEncrypted) {
+    if (!reEncrypted || reEncrypted.length === 0) return;
+    try {
+      await fetchJson('/api/group/reencrypt_messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          messages: reEncrypted
+        })
+      });
+      console.log(
+        `[CryptoManager] Persisted ${reEncrypted.length} re-encrypted messages for chat ${chatId}`
+      );
+    } catch (err) {
+      console.error(`[CryptoManager] Failed to persist re-encrypted messages:`, err);
+    }
   }
 
   return {
@@ -318,7 +354,6 @@ export function createCryptoManager() {
       if (state.conversations.has(chatId)) {
         const existing = state.conversations.get(chatId);
         if (!existing.pendingJoin) return true;
-        // Retry pending join
         state.conversations.delete(chatId);
       }
       if (!state.initialized || !state.keyPair) return false;
@@ -353,7 +388,7 @@ export function createCryptoManager() {
         );
       }
       return conv.isGroupChat
-        ? groupCrypto.encryptMessage(s, message)
+        ? groupCrypto.encryptMessage(s, message, 0)
         : directCrypto.encryptOutboundMessage(s, message, counter);
     },
 
@@ -404,6 +439,44 @@ export function createCryptoManager() {
           return { plaintext: null, error: e.message };
         }
       });
+    },
+
+    /**
+     * Add a member to a group chat, re-encrypting history and persisting.
+     */
+    async addGroupMember(chatId, member, preKeyBundle) {
+      const s = chatId.toString();
+      const reEncrypted = await groupCrypto.addMember(s, member, preKeyBundle);
+      const newTreeState = groupCrypto.getTreeState(s);
+
+      // Upload new tree state
+      await fetchJson('/api/group/tree_state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: chatId, tree_state: newTreeState })
+      });
+
+      // Persist re-encrypted message history
+      await persistReEncryptedMessages(chatId, reEncrypted);
+    },
+
+    /**
+     * Remove a member from a group chat, re-encrypting history and persisting.
+     */
+    async removeGroupMember(chatId, memberId) {
+      const s = chatId.toString();
+      const reEncrypted = groupCrypto.removeMember(s, memberId);
+      const newTreeState = groupCrypto.getTreeState(s);
+
+      // Upload new tree state
+      await fetchJson('/api/group/tree_state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: chatId, tree_state: newTreeState })
+      });
+
+      // Persist re-encrypted message history
+      await persistReEncryptedMessages(chatId, reEncrypted);
     },
 
     async cleanup() {

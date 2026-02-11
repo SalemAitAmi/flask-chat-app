@@ -88,7 +88,6 @@ export class TBGDHGroupManager {
     if (tree.proxyBranches.has(myId)) {
       const proxyData = tree.proxyBranches.get(myId);
 
-      // Validate that we have the keys needed for verification
       if (proxyData.usedSignedPreKeyId != null && !myKeys.signedPreKeyPrivate) {
         throw new Error(
           `Cannot verify proxy branch: missing signed pre-key private for ID ` +
@@ -124,8 +123,9 @@ export class TBGDHGroupManager {
     const messageKey = tree.deriveMessageKey(counter);
     const nonce = randomBytes(12);
     const plaintext = new TextEncoder().encode(message);
+    // AAD uses epochVersion so it's stable within a membership epoch
     const associatedData = new TextEncoder().encode(
-      `${groupId}:${tree.version}:${counter}`
+      `${groupId}:${tree.getEpochVersion()}:${counter}`
     );
 
     const cipher = chacha20poly1305(messageKey, nonce);
@@ -139,6 +139,7 @@ export class TBGDHGroupManager {
     return {
       groupId,
       treeVersion: tree.version,
+      epochVersion: tree.getEpochVersion(),
       counter,
       ciphertext: cryptoUtils.arrayBufferToBase64(ciphertextWithTag),
       nonce: cryptoUtils.arrayBufferToBase64(nonce),
@@ -150,13 +151,23 @@ export class TBGDHGroupManager {
     const tree = this.trees.get(encryptedMessage.groupId);
     if (!tree) throw new Error(`Group ${encryptedMessage.groupId} not found`);
 
-    if (encryptedMessage.treeVersion !== tree.version) {
+    // Use epochVersion from the message for key derivation and AAD.
+    // If the message was encrypted under a different epoch we need the
+    // group secret for that epoch — only possible after re-encryption.
+    // After re-encryption all messages carry the current epochVersion.
+    const msgEpoch = encryptedMessage.epochVersion ?? encryptedMessage.treeVersion ?? 0;
+    const currentEpoch = tree.getEpochVersion();
+
+    if (msgEpoch !== currentEpoch) {
       console.warn(
-        `Tree version mismatch: message=${encryptedMessage.treeVersion}, local=${tree.version}`
+        `[TBGDHManager] Epoch mismatch for ${encryptedMessage.groupId}: ` +
+        `message epoch=${msgEpoch}, current=${currentEpoch}. ` +
+        `Message may not have been re-encrypted after membership change.`
       );
     }
 
-    const messageKey = tree.deriveMessageKey(encryptedMessage.counter);
+    // Derive key using the epoch embedded in the message
+    const messageKey = tree.deriveMessageKeyForEpoch(encryptedMessage.counter, msgEpoch);
     const nonce = new Uint8Array(
       cryptoUtils.base64ToArrayBuffer(encryptedMessage.nonce)
     );
@@ -164,7 +175,7 @@ export class TBGDHGroupManager {
       cryptoUtils.base64ToArrayBuffer(encryptedMessage.ciphertext)
     );
     const associatedData = new TextEncoder().encode(
-      `${encryptedMessage.groupId}:${encryptedMessage.treeVersion}:${encryptedMessage.counter}`
+      `${encryptedMessage.groupId}:${msgEpoch}:${encryptedMessage.counter}`
     );
 
     try {
@@ -175,6 +186,23 @@ export class TBGDHGroupManager {
     } catch (err) {
       throw new Error(`Group message decryption failed: ${err.message}`);
     }
+  }
+
+  /**
+   * Re-encrypt a list of plaintext messages under the current epoch's key.
+   * Call this after addMember or removeMember to migrate message history.
+   * @param {string} groupId
+   * @param {Array<{plaintext: string, counter: number}>} messages
+   * @returns {Array} Re-encrypted message objects
+   */
+  reEncryptMessages(groupId, messages) {
+    const tree = this.trees.get(groupId);
+    if (!tree) throw new Error(`Group ${groupId} not found`);
+    if (!tree.getGroupSecret()) throw new Error(`Group ${groupId} has no group secret`);
+
+    return messages.map(({ plaintext, counter }) =>
+      this.encryptGroupMessage(groupId, plaintext, counter)
+    );
   }
 
   exportTreeState(groupId) {
