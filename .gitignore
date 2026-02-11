@@ -10,7 +10,7 @@ instance/
 node_modules/
 
 # Build output
-static/dist/
+static
 
 # npm lockfile
 package-lock.json
