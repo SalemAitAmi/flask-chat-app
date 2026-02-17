@@ -7,24 +7,21 @@ import logging
 import argparse
 import base64
 import json
-from utils import setup_logging, get_key, get_utc_timestamp, generate_key
+from utils import setup_logging, get_utc_timestamp, generate_key
 from db_management import ChatDatabase, db
 from werkzeug.security import check_password_hash
 from pathlib import Path
 
 
-# Parse command line arguments
 def parse_args():
     parser = argparse.ArgumentParser(description='Flask Chat Application')
     parser.add_argument('--test_db', action='store_true', 
                         help='Use separate test database (test_chat_database.db)')
     parser.add_argument('--host', default='127.0.0.1', help='Host to bind to')
     parser.add_argument('--port', type=int, default=9090, help='Port to bind to')
-    # Use parse_known_args to ignore unknown arguments (e.g., from pytest)
     args, _ = parser.parse_known_args()
     return args
 
-# Parse args only when running as main script
 _args = None
 def get_args():
     global _args
@@ -32,15 +29,12 @@ def get_args():
         try:
             _args = parse_args()
         except (SystemExit, Exception):
-            # When imported as module or during testing, use defaults
             _args = argparse.Namespace(test_db=False, host='127.0.0.1', port=9090)
     return _args
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = generate_key().decode()
 
-# Configure SQLAlchemy
-# Use test database if --test_db flag is provided
 args = get_args()
 db_name = 'test_chat_database.db' if args.test_db else 'chat_database.db'
 db_path = Path(app.instance_path) / db_name
@@ -50,7 +44,6 @@ app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 if args.test_db:
     logging.info(f"Using test database: {db_name}")
 
-# Initialize extensions
 db.init_app(app)
 socketio = SocketIO(app, async_mode='threading')
 limiter = Limiter(get_remote_address, app=app, storage_uri="memory://")
@@ -58,7 +51,6 @@ login_manager = LoginManager(app)
 setup_logging()
 active_users = {}
 
-# Database initialization
 with app.app_context():
     if not db_path.exists():
         logging.info(f"Database '{db_name}' not found. Creating and initializing database...")
@@ -69,7 +61,6 @@ with app.app_context():
 
 
 def get_chatdb():
-    """Get or create per-request ChatDatabase instance."""
     if 'chat_db' not in g:
         g.chat_db = ChatDatabase(db_name)
     return g.chat_db
@@ -77,7 +68,6 @@ def get_chatdb():
 
 @app.teardown_appcontext
 def close_chatdb(exception):
-    """Clean up database connection on request teardown."""
     chat_db = g.pop('chat_db', None)
     if chat_db is not None:
         try:
@@ -95,7 +85,6 @@ class User(UserMixin):
 
 @login_manager.user_loader
 def load_user(user_id):
-    """Load user - validates user exists in database."""
     try:
         with app.app_context():
             user_data = ChatDatabase(db_name).getUser(user_id)
@@ -106,12 +95,7 @@ def load_user(user_id):
     return None
 
 
-# ============================================================================
-# SPA ENTRY POINT - serves the React application
-# ============================================================================
-
 def serve_spa():
-    """Serve the React SPA index.html for all frontend routes."""
     return render_template('index.html')
 
 
@@ -121,7 +105,6 @@ def serve_spa():
 
 @app.route('/api/test/results', methods=['POST'])
 def submit_test_results():
-    """Submit test results from frontend to be saved as markdown files."""
     try:
         data = request.get_json()
         if not data:
@@ -139,23 +122,14 @@ def submit_test_results():
 
         import time
         timestamp = int(time.time())
-        if test_type == 'performance':
-            filename = f"performance_test_results_{timestamp}.md"
-        else:
-            filename = f"correctness_test_results_{timestamp}.md"
-
+        filename = f"{'performance' if test_type == 'performance' else 'correctness'}_test_results_{timestamp}.md"
         output_file = output_dir / filename
 
         with open(output_file, 'w', encoding='utf-8') as f:
             f.write(markdown)
 
         logging.info(f"Test results saved to {output_file}")
-
-        return jsonify({
-            'status': 'OK',
-            'file_path': str(output_file),
-            'test_count': len(results)
-        })
+        return jsonify({'status': 'OK', 'file_path': str(output_file), 'test_count': len(results)})
 
     except Exception as e:
         logging.error(f"Error saving test results: {e}")
@@ -163,33 +137,12 @@ def submit_test_results():
 
 
 # ============================================================================
-# AUTHENTICATION ROUTES
+# AUTHENTICATION ROUTES - No more /api/current_user, sessions start at login
 # ============================================================================
-
-@app.route('/api/current_user', methods=['GET'])
-def get_current_user():
-    """Get currently authenticated user info. Validates against database."""
-    if 'username' not in session:
-        return jsonify({'status': 'ERROR', 'message': 'Not authenticated'}), 401
-    try:
-        user_data = get_chatdb().getUser(session['username'])
-        if not user_data:
-            logout_user()
-            session.clear()
-            return jsonify({'status': 'ERROR', 'message': 'User not found'}), 401
-        return jsonify({
-            'status': 'OK',
-            'username': session['username'],
-            'user_id': session.get('user_id')
-        })
-    except Exception as e:
-        logging.error(f"Error validating current user: {e}")
-        return jsonify({'status': 'ERROR', 'message': 'Server error'}), 500
 
 @app.route('/login', methods=['GET', 'POST'])
 @limiter.limit("60 per minute")
 def login():
-    """User login route."""
     if request.method == 'POST':
         data = request.json
         username = data.get('username')
@@ -202,7 +155,7 @@ def login():
                 session['username'] = username
                 session['user_id'] = user_data['id']
                 logging.info(f"User {username} logged in successfully.")
-                return jsonify({'status': 'OK', 'message': 'Login successful'})
+                return jsonify({'status': 'OK', 'message': 'Login successful', 'username': username, 'user_id': user_data['id']})
             else:
                 logging.warning(f"Failed login attempt for {username}.")
                 return jsonify({'status': 'BAD', 'message': 'Invalid credentials'}), 401
@@ -215,7 +168,6 @@ def login():
 @app.route('/register', methods=['GET', 'POST'])
 @limiter.limit("60 per minute")
 def register():
-    """User registration route."""
     if request.method == 'POST':
         data = request.json
         username = data.get('username')
@@ -225,16 +177,12 @@ def register():
 
         if not username or not password:
             return jsonify({'status': 'BAD', 'message': 'Username and password are required'}), 400
-
         if not public_key_bundle or not passphrase_salt:
             return jsonify({'status': 'BAD', 'message': 'E2E encryption data is required'}), 400
-
         if not public_key_bundle.get('identity_key'):
             return jsonify({'status': 'BAD', 'message': 'Identity key is required'}), 400
-
         if len(username) < 3:
             return jsonify({'status': 'BAD', 'message': 'Username must be at least 3 characters long'}), 400
-
         if len(password) < 6:
             return jsonify({'status': 'BAD', 'message': 'Password must be at least 6 characters long'}), 400
 
@@ -260,7 +208,6 @@ def register():
 @app.route('/logout')
 @login_required
 def logout():
-    """User logout route."""
     logout_user()
     session.clear()
     return redirect(url_for('login'))
@@ -273,14 +220,12 @@ def logout():
 @app.route('/api/e2e/public_key/<username>', methods=['GET'])
 @login_required
 def get_user_public_key(username):
-    """Get user's public key bundle for E2E encryption."""
     try:
         public_key_bundle_json = get_chatdb().getUserPublicKeyBundle(username)
         if public_key_bundle_json:
             public_key_bundle = json.loads(public_key_bundle_json)
             has_signed_prekey = public_key_bundle.get('signed_pre_key') is not None
             has_onetime_prekeys = bool(public_key_bundle.get('one_time_pre_keys'))
-
             return jsonify({
                 'status': 'OK',
                 'public_key_bundle': public_key_bundle,
@@ -296,12 +241,10 @@ def get_user_public_key(username):
 @app.route('/api/e2e/chat_nonce/<int:chat_id>', methods=['GET'])
 @login_required
 def get_chat_nonce(chat_id):
-    """Get salt nonce for chat encryption key derivation."""
     try:
         user_chats = get_chatdb().getUserChats(session['username'])
         if chat_id not in user_chats:
             return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
-
         salt_nonce = get_chatdb().getChatSaltNonce(chat_id)
         if salt_nonce:
             return jsonify({'status': 'OK', 'salt_nonce': base64.b64encode(salt_nonce).decode('utf-8')})
@@ -315,11 +258,9 @@ def get_chat_nonce(chat_id):
 @app.route('/api/e2e/passphrase_salt/<username>', methods=['GET'])
 @login_required
 def get_user_passphrase_salt(username):
-    """Get user's passphrase salt for key derivation."""
     try:
         if username != session['username']:
             return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
-
         salt = get_chatdb().getUserPassphraseSalt(username)
         if salt:
             return jsonify({'status': 'OK', 'passphrase_salt': base64.b64encode(salt).decode('utf-8')})
@@ -333,16 +274,13 @@ def get_user_passphrase_salt(username):
 @app.route('/api/e2e/prekey_status/<username>', methods=['GET'])
 @login_required
 def get_prekey_status(username):
-    """Get pre-key status for a user."""
     try:
         if username != session['username']:
             return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
-
         status = get_chatdb().getPreKeyStatus(username)
         if status:
             needs_signed = status['signed_prekey_id'] is None
             needs_onetime = status['onetime_prekeys_count'] <= 5
-
             return jsonify({
                 'status': 'OK',
                 'signed_prekey_id': status['signed_prekey_id'],
@@ -368,7 +306,6 @@ def get_prekey_status(username):
 @app.route('/api/e2e/update_signed_prekey', methods=['POST'])
 @login_required
 def update_signed_prekey():
-    """Update user's signed pre-key."""
     try:
         data = request.json
         username = data.get('username')
@@ -376,7 +313,6 @@ def update_signed_prekey():
 
         if username != session['username']:
             return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
-
         if not signed_pre_key:
             return jsonify({'status': 'BAD', 'message': 'Signed pre-key required'}), 400
 
@@ -385,8 +321,7 @@ def update_signed_prekey():
             if field not in signed_pre_key:
                 return jsonify({'status': 'BAD', 'message': f'Missing field: {field}'}), 400
 
-        success = get_chatdb().updateSignedPreKey(username, signed_pre_key)
-        if success:
+        if get_chatdb().updateSignedPreKey(username, signed_pre_key):
             logging.info(f"Updated signed pre-key for {username}")
             return jsonify({'status': 'OK'})
         else:
@@ -399,7 +334,6 @@ def update_signed_prekey():
 @app.route('/api/e2e/add_onetime_prekeys', methods=['POST'])
 @login_required
 def add_onetime_prekeys():
-    """Add one-time pre-keys for a user."""
     try:
         data = request.json
         username = data.get('username')
@@ -407,7 +341,6 @@ def add_onetime_prekeys():
 
         if username != session['username']:
             return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
-
         if not one_time_pre_keys:
             return jsonify({'status': 'BAD', 'message': 'No pre-keys provided'}), 400
 
@@ -429,16 +362,12 @@ def add_onetime_prekeys():
 @app.route('/api/e2e/consume_onetime_prekey/<username>', methods=['POST'])
 @login_required
 def consume_onetime_prekey(username):
-    """Consume (mark as used) a one-time pre-key."""
     try:
         data = request.json
         key_id = data.get('key_id')
-
         if not key_id:
             return jsonify({'status': 'BAD', 'message': 'Key ID required'}), 400
-
-        success = get_chatdb().consumeOneTimePreKey(username, key_id)
-        if success:
+        if get_chatdb().consumeOneTimePreKey(username, key_id):
             return jsonify({'status': 'OK'})
         else:
             return jsonify({'status': 'ERROR', 'message': 'Failed to consume pre-key'}), 404
@@ -454,7 +383,6 @@ def consume_onetime_prekey(username):
 @app.route('/api/group/tree_state', methods=['POST'])
 @login_required
 def save_group_tree_state():
-    """Save group tree state for TBGDH encryption."""
     try:
         data = request.json
         chat_id = data.get('chat_id')
@@ -468,16 +396,10 @@ def save_group_tree_state():
             return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
 
         tree_state_json = json.dumps(tree_state)
-        success = get_chatdb().saveGroupTreeState(chat_id, tree_state_json, session['username'])
-
-        if success:
+        if get_chatdb().saveGroupTreeState(chat_id, tree_state_json, session['username']):
             socketio.emit(
                 'group_tree_update',
-                {
-                    'chat_id': chat_id,
-                    'tree_state': tree_state,
-                    'updated_by': session['username']
-                },
+                {'chat_id': chat_id, 'tree_state': tree_state, 'updated_by': session['username']},
                 room=f'chat_{chat_id}',
                 skip_sid=active_users.get(session['username'])
             )
@@ -493,17 +415,14 @@ def save_group_tree_state():
 @app.route('/api/group/tree_state/<int:chat_id>', methods=['GET'])
 @login_required
 def get_group_tree_state(chat_id):
-    """Get group tree state for TBGDH encryption."""
     try:
         user_chats = get_chatdb().getUserChats(session['username'])
         if chat_id not in user_chats:
             return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
 
         tree_state_json = get_chatdb().getGroupTreeState(chat_id)
-
         if tree_state_json:
-            tree_state = json.loads(tree_state_json)
-            return jsonify({'status': 'OK', 'tree_state': tree_state})
+            return jsonify({'status': 'OK', 'tree_state': json.loads(tree_state_json)})
         else:
             return jsonify({'status': 'OK', 'tree_state': None})
 
@@ -514,7 +433,6 @@ def get_group_tree_state(chat_id):
 @app.route('/api/group/reencrypt_messages', methods=['POST'])
 @login_required
 def reencrypt_group_messages():
-    """Replace stored message ciphertexts with re-encrypted versions after membership change."""
     try:
         data = request.json
         chat_id = data.get('chat_id')
@@ -527,25 +445,16 @@ def reencrypt_group_messages():
         if chat_id not in user_chats:
             return jsonify({'status': 'ERROR', 'message': 'Access denied'}), 403
 
-        # Replace ciphertexts by counter
         success_count = get_chatdb().replaceMessagesByCounter(chat_id, messages)
 
-        logging.info(
-            f"Re-encrypted {success_count}/{len(messages)} messages in chat {chat_id} "
-            f"by {session['username']}"
-        )
+        logging.info(f"Re-encrypted {success_count}/{len(messages)} messages in chat {chat_id} by {session['username']}")
 
-        # Notify other members that messages have been re-encrypted
         socketio.emit(
             'messages_reencrypted',
-            {
-                'chat_id': chat_id,
-                'updated_by': session['username'],
-                'message_count': success_count
-            },
+            {'chat_id': chat_id, 'updated_by': session['username'], 'message_count': success_count},
             room=f'chat_{chat_id}',
             skip_sid=active_users.get(session['username'])
-        );
+        )
 
         return jsonify({'status': 'OK', 'updated_count': success_count})
 
@@ -561,7 +470,6 @@ def reencrypt_group_messages():
 @app.route('/api/chats', methods=['GET'])
 @login_required
 def get_user_chats():
-    """Get all chats for the current user."""
     try:
         chat_ids = get_chatdb().getUserChats(session['username'])
         if chat_ids is None:
@@ -581,7 +489,6 @@ def get_user_chats():
                     chat_data['last_message'] = last_msg
                 else:
                     chat_data['last_message'] = None
-
                 del chat_data['messages']
                 chats.append(chat_data)
 
@@ -594,7 +501,6 @@ def get_user_chats():
 @app.route('/api/chat/<int:chat_id>', methods=['GET'])
 @login_required
 def get_chat(chat_id):
-    """Get complete chat data by ID including all messages."""
     try:
         user_chats = get_chatdb().getUserChats(session['username'])
         if chat_id not in user_chats:
@@ -613,7 +519,6 @@ def get_chat(chat_id):
 @app.route('/api/create_chat', methods=['POST'])
 @login_required
 def create_chat():
-    """Create a new chat conversation."""
     try:
         data = request.json
         participants = data.get('participants', [])
@@ -637,7 +542,6 @@ def create_chat():
 @app.route('/api/add_user_to_chat', methods=['POST'])
 @login_required
 def add_user_to_chat():
-    """Add a user to an existing chat."""
     try:
         data = request.json
         chat_id = data.get('chat_id')
@@ -653,11 +557,7 @@ def add_user_to_chat():
         if get_chatdb().addUserToConversation(chat_id, username):
             socketio.emit(
                 'user_added',
-                {
-                    'chat_id': chat_id,
-                    'username': username,
-                    'added_by': session['username']
-                },
+                {'chat_id': chat_id, 'username': username, 'added_by': session['username']},
                 room=f'chat_{chat_id}'
             )
             return jsonify({'status': 'OK', 'message': 'User added successfully'})
@@ -671,7 +571,6 @@ def add_user_to_chat():
 @app.route('/api/remove_user_from_chat', methods=['POST'])
 @login_required
 def remove_user_from_chat():
-    """Remove a user from a group chat."""
     try:
         data = request.json
         chat_id = data.get('chat_id')
@@ -690,11 +589,7 @@ def remove_user_from_chat():
         if get_chatdb().removeUserFromConversation(chat_id, username):
             socketio.emit(
                 'user_removed',
-                {
-                    'chat_id': chat_id,
-                    'username': username,
-                    'removed_by': session['username']
-                },
+                {'chat_id': chat_id, 'username': username, 'removed_by': session['username']},
                 room=f'chat_{chat_id}'
             )
             return jsonify({'status': 'OK', 'message': 'User removed successfully'})
@@ -708,7 +603,6 @@ def remove_user_from_chat():
 @app.route('/api/update_chat_name', methods=['POST'])
 @login_required
 def update_chat_name():
-    """Update the display name of a group chat."""
     try:
         data = request.json
         chat_id = data.get('chat_id')
@@ -724,11 +618,7 @@ def update_chat_name():
         if get_chatdb().updateChatName(chat_id, name):
             socketio.emit(
                 'chat_renamed',
-                {
-                    'chat_id': chat_id,
-                    'new_name': name,
-                    'renamed_by': session['username']
-                },
+                {'chat_id': chat_id, 'new_name': name, 'renamed_by': session['username']},
                 room=f'chat_{chat_id}'
             )
             return jsonify({'status': 'OK', 'message': 'Chat renamed successfully'})
@@ -747,7 +637,6 @@ def update_chat_name():
 @login_required
 @limiter.limit("100 per minute")
 def send_message():
-    """Send an encrypted message to a chat."""
     try:
         data = request.json
         chat_id = data.get('chat_id')
@@ -756,10 +645,8 @@ def send_message():
 
         if not encrypted_message:
             return jsonify({'status': 'BAD', 'message': 'Encrypted message required'}), 400
-
         if not chat_id:
             return jsonify({'status': 'BAD', 'message': 'Chat ID required'}), 400
-
         if message_counter is None:
             return jsonify({'status': 'BAD', 'message': 'Message counter required'}), 400
 
@@ -800,7 +687,6 @@ def send_message():
 @app.route('/api/users', methods=['GET'])
 @login_required
 def get_all_users():
-    """Get list of all usernames for autocomplete."""
     try:
         users = get_chatdb().getAllUsers()
         if users:
@@ -816,7 +702,6 @@ def get_all_users():
 @app.route('/update_timezone', methods=['POST'])
 @login_required
 def update_timezone():
-    """Update user's timezone preference."""
     data = request.json
     timezone = data.get('timezone', 'UTC')
     try:
@@ -828,33 +713,29 @@ def update_timezone():
 
 
 # ============================================================================
-# SPA CATCH-ALL ROUTES - must be after all API routes
+# SPA CATCH-ALL ROUTES
 # ============================================================================
 
 @app.route('/')
 def index():
-    """Root route - serves the SPA."""
     return serve_spa()
 
 
 @app.route('/chat')
 @login_required
 def chat_select():
-    """Chat selection page - served by SPA."""
     return serve_spa()
 
 
 @app.route('/chat/<int:chat_id>')
 @login_required
 def chat_view(chat_id):
-    """Individual chat page - served by SPA."""
     return serve_spa()
 
 
 @app.route('/new_chat')
 @login_required
 def new_chat():
-    """New chat page - served by SPA."""
     return serve_spa()
 
 
@@ -864,27 +745,21 @@ def new_chat():
 
 @socketio.on('join_chat')
 def on_join_chat(data):
-    """WebSocket handler for joining a chat room."""
     if 'username' not in session:
         return
-
     chat_id = data.get('chat_id')
     if not chat_id:
         return
-
     user_chats = get_chatdb().getUserChats(session['username'])
     if chat_id not in user_chats:
         emit('error', {'message': 'Access denied'})
         return
-
-    room = f'chat_{chat_id}'
-    join_room(room)
+    join_room(f'chat_{chat_id}')
     logging.info(f"{session['username']} joined chat room {chat_id}")
 
 
 @socketio.on('connect')
 def on_connect():
-    """WebSocket handler for client connection."""
     if 'username' in session:
         username = session['username']
         active_users[username] = request.sid
@@ -894,7 +769,6 @@ def on_connect():
 
 @socketio.on('disconnect')
 def on_disconnect():
-    """WebSocket handler for client disconnection."""
     if 'username' in session:
         username = session['username']
         if username in active_users:
@@ -909,7 +783,6 @@ def on_disconnect():
 
 @login_manager.unauthorized_handler
 def unauthorized():
-    """Handle unauthorized access attempts."""
     if request.path.startswith('/api/'):
         return jsonify({'status': 'ERROR', 'message': 'Authentication required'}), 401
     else:
@@ -918,15 +791,10 @@ def unauthorized():
 
 @app.errorhandler(404)
 def not_found(error):
-    """Handle 404 - serve SPA for client-side routes, JSON for API."""
     if request.path.startswith('/api/'):
         return jsonify({'status': 'ERROR', 'message': 'Not found'}), 404
     return serve_spa()
 
-
-# ============================================================================
-# MAIN ENTRY POINT
-# ============================================================================
 
 if __name__ == '__main__':
     args = get_args()

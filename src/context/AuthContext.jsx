@@ -1,42 +1,43 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
 import { disconnectSocket } from '@services/socket.js';
-import { clearSessionData, setCurrentUser } from '@crypto/storage.js';
+import { clearSessionData, setCurrentUser, getCurrentUser } from '@crypto/storage.js';
 
 const AuthContext = createContext(null);
+
+const SESSION_USER_KEY = 'e2e_current_user';
 
 export function AuthProvider({ children }) {
   const [currentUser, setCurrentUserState] = useState(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
 
-  const checkAuth = useCallback(async () => {
-    try {
-      const resp = await fetch('/api/current_user');
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data.status === 'OK' && data.username) {
-          setCurrentUserState(data.username);
-          setCurrentUser(data.username);
+  // On mount, check if we have a stored session user and validate the
+  // server-side Flask session is still alive with a lightweight call.
+  useEffect(() => {
+    const storedUser = sessionStorage.getItem(SESSION_USER_KEY);
+    if (!storedUser) {
+      setIsLoading(false);
+      return;
+    }
+    // Validate the Flask session is still valid by hitting an authenticated endpoint.
+    // /api/chats is lightweight and returns 401 if the session expired.
+    fetch('/api/chats')
+      .then(resp => {
+        if (resp.ok) {
+          setCurrentUserState(storedUser);
+          setCurrentUser(storedUser);
           setIsAuthenticated(true);
         } else {
+          // Session expired server-side
+          sessionStorage.removeItem(SESSION_USER_KEY);
           clearSessionData();
-          setCurrentUserState(null);
-          setIsAuthenticated(false);
         }
-      } else {
-        if (resp.status === 401) clearSessionData();
-        setCurrentUserState(null);
-        setIsAuthenticated(false);
-      }
-    } catch {
-      setCurrentUserState(null);
-      setIsAuthenticated(false);
-    } finally {
-      setIsLoading(false);
-    }
+      })
+      .catch(() => {
+        sessionStorage.removeItem(SESSION_USER_KEY);
+      })
+      .finally(() => setIsLoading(false));
   }, []);
-
-  useEffect(() => { checkAuth(); }, [checkAuth]);
 
   const login = useCallback(async (username, password) => {
     const resp = await fetch('/login', {
@@ -46,8 +47,10 @@ export function AuthProvider({ children }) {
     });
     const data = await resp.json();
     if (data.status === 'OK') {
-      setCurrentUserState(username);
-      setCurrentUser(username);
+      const user = data.username || username;
+      sessionStorage.setItem(SESSION_USER_KEY, user);
+      setCurrentUserState(user);
+      setCurrentUser(user);
       setIsAuthenticated(true);
       return { success: true };
     }
@@ -59,6 +62,7 @@ export function AuthProvider({ children }) {
       await window._cryptoManagerInstance.cleanup();
     }
     disconnectSocket();
+    sessionStorage.removeItem(SESSION_USER_KEY);
     clearSessionData();
     await fetch('/logout');
     setCurrentUserState(null);
@@ -78,7 +82,7 @@ export function AuthProvider({ children }) {
     <AuthContext.Provider value={{
       currentUser, setCurrentUser: setCurrentUserState,
       isAuthenticated, isLoading,
-      login, logout, register, checkAuth
+      login, logout, register
     }}>
       {children}
     </AuthContext.Provider>

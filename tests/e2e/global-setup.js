@@ -1,9 +1,6 @@
 /**
  * Global setup for Playwright E2E tests.
  * Resets the test database before each test session.
- * 
- * The Flask app uses --test_db flag (cross-platform compatible)
- * to use a separate test database file.
  */
 
 import path from 'path';
@@ -17,18 +14,22 @@ export default async function globalSetup() {
   console.log('\n🧹 Resetting test database...');
   
   const projectRoot = path.resolve(__dirname, '../..');
-  const testDbPath = path.join(projectRoot, 'instance', 'test_chat_database.db');
+  const instanceDir = path.join(projectRoot, 'instance');
+  const testDbPath = path.join(instanceDir, 'test_chat_database.db');
+  const testDbJournal = path.join(instanceDir, 'test_chat_database.db-journal');
+  const testDbWal = path.join(instanceDir, 'test_chat_database.db-wal');
+  const testDbShm = path.join(instanceDir, 'test_chat_database.db-shm');
   
-  // Remove test database if it exists
-  if (fs.existsSync(testDbPath)) {
-    try {
-      fs.unlinkSync(testDbPath);
-      console.log(`✓ Removed test database: ${testDbPath}`);
-    } catch (error) {
-      console.error(`✗ Failed to remove test database: ${error.message}`);
+  // Remove all database files
+  for (const file of [testDbPath, testDbJournal, testDbWal, testDbShm]) {
+    if (fs.existsSync(file)) {
+      try {
+        fs.unlinkSync(file);
+        console.log(`✓ Removed: ${path.basename(file)}`);
+      } catch (error) {
+        console.error(`✗ Failed to remove ${path.basename(file)}: ${error.message}`);
+      }
     }
-  } else {
-    console.log('ℹ No existing test database found');
   }
   
   console.log('✓ Test database reset complete');

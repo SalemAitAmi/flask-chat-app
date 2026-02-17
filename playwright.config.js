@@ -13,7 +13,6 @@ export default defineConfig({
     timeout: 10000,
   },
 
-  // Global setup runs once before all tests to reset the test database
   globalSetup: './tests/e2e/global-setup.js',
 
   use: {
@@ -27,26 +26,23 @@ export default defineConfig({
 
   projects: [
     {
-      name: 'setup',
+      name: 'auth',
       testMatch: /auth\.spec\.js/,
       fullyParallel: false,
     },
     {
       name: 'direct-chat',
       testMatch: /direct-chat\.spec\.js/,
-      dependencies: ['setup'],
       fullyParallel: false,
     },
     {
       name: 'group-chat',
       testMatch: /group-chat\.spec\.js/,
-      dependencies: ['setup'],
       fullyParallel: false,
     },
   ],
 
   webServer: {
-    // Use --test_db flag for cross-platform compatibility (works on Windows)
     command: 'python app.py --test_db',
     url: 'http://127.0.0.1:9090',
     reuseExistingServer: !process.env.CI,

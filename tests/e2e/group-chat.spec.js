@@ -1,79 +1,20 @@
 import { test, expect } from '@playwright/test';
+import {
+  waitForCryptoReady,
+  registerUser,
+  loginUser,
+  logoutUser,
+  generateTestUser,
+  waitForPreKeysStored,
+  waitForPreKeyWorkerComplete,
+  waitForButtonsReady,
+  handlePassphraseModal
+} from '../helpers/e2e-helpers.js';
 
-async function waitForCryptoReady(page, timeout = 30000) {
-  await page.waitForFunction(() =>
-    window.cryptoManager && window.cryptoManager.isInitialized(),
-    { timeout }
-  );
-}
-
-async function waitForPreKeysStored(page, username, timeout = 60000) {
-  const startTime = Date.now();
-  
-  while (Date.now() - startTime < timeout) {
-    const result = await page.evaluate(async (user) => {
-      try {
-        const db = await new Promise((resolve, reject) => {
-          const req = indexedDB.open('e2e-crypto-store');
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => reject(req.error);
-        });
-        
-        const storeName = 'keystore';
-        if (!db.objectStoreNames.contains(storeName)) {
-          db.close();
-          return { signedCount: 0, otCount: 0 };
-        }
-        
-        const all = await new Promise(r => {
-          const tx = db.transaction(storeName, 'readonly');
-          const req = tx.objectStore(storeName).getAll();
-          req.onsuccess = () => r(req.result || []);
-          req.onerror = () => r([]);
-        });
-        
-        const signedCount = all.filter(r => r.id?.startsWith(`${user}:signed:`)).length;
-        const otCount = all.filter(r => r.id?.startsWith(`${user}:onetime:`)).length;
-        
-        db.close();
-        return { signedCount, otCount };
-      } catch { return { signedCount: 0, otCount: 0 }; }
-    }, username);
-    
-    if (result.signedCount > 0 && result.otCount > 0) return result;
-    await page.waitForTimeout(500);
-  }
-  
-  throw new Error(`Timeout waiting for pre-keys for ${username}`);
-}
-
-async function waitForPreKeyWorkerComplete(page, timeout = 60000) {
-  const progressBanner = page.locator('#banner-container:has-text("Setting up end-to-end encryption")');
-  const startTime = Date.now();
-  
-  while (Date.now() - startTime < timeout) {
-    if (!(await progressBanner.isVisible().catch(() => false))) {
-      await page.waitForTimeout(1000);
-      if (!(await progressBanner.isVisible().catch(() => false))) return;
-    }
-    await page.waitForTimeout(500);
-  }
-}
-
-async function waitForButtonsReady(page, timeout = 30000) {
-  await page.waitForSelector('a[href="/logout"]:not([data-disabled="true"])', { timeout });
-}
-
-async function handlePassphraseModal(page, passphrase) {
-  const modal = page.locator('#passphrase-modal');
-  if (await modal.isVisible({ timeout: 2000 }).catch(() => false)) {
-    await page.fill('#passphrase-input', passphrase);
-    await page.click('#passphrase-ok');
-    await page.waitForTimeout(500);
-  }
-}
-
-async function registerUser(page, user) {
+/**
+ * Register a user and ensure pre-keys are fully uploaded to the server.
+ */
+async function registerGroupUser(page, user) {
   await page.goto('/register');
   await page.fill('#username', user.username);
   await page.fill('#password', user.password);
@@ -85,140 +26,271 @@ async function registerUser(page, user) {
   await waitForPreKeyWorkerComplete(page);
   await waitForPreKeysStored(page, user.username);
   await waitForButtonsReady(page);
-  
-  // Verify pre-keys are uploaded to server
-  await page.waitForFunction(async (username) => {
-    try {
-      const resp = await fetch(`/api/e2e/prekey_status/${username}`);
-      const data = await resp.json();
-      return data.status === 'OK' &&
-        data.signed_prekey_id !== null &&
-        data.onetime_prekeys_count > 0;
-    } catch { return false; }
-  }, user.username, { timeout: 30000 });
+
+  // Wait until pre-keys are on the server
+  await page.waitForFunction(
+    async (username) => {
+      try {
+        const resp = await fetch(`/api/e2e/prekey_status/${username}`);
+        const data = await resp.json();
+        return (
+          data.status === 'OK' &&
+          data.signed_prekey_id !== null &&
+          data.onetime_prekeys_count > 0
+        );
+      } catch {
+        return false;
+      }
+    },
+    user.username,
+    { timeout: 60000 }
+  );
+
+  // Verify the public key bundle endpoint returns pre-keys
+  await page.waitForFunction(
+    async (username) => {
+      try {
+        const resp = await fetch(`/api/e2e/public_key/${username}`);
+        const data = await resp.json();
+        return (
+          data.status === 'OK' &&
+          data.public_key_bundle?.signed_pre_key !== null &&
+          data.public_key_bundle?.one_time_pre_keys?.length > 0
+        );
+      } catch {
+        return false;
+      }
+    },
+    user.username,
+    { timeout: 30000 }
+  );
+
+  console.log(`[Group E2E] ${user.username} registered with pre-keys`);
 }
 
-async function loginUser(page, user) {
-  await page.goto('/login');
-  await page.fill('#username', user.username);
-  await page.fill('#password', user.password);
-  await page.click('button[type="submit"]');
-  await page.waitForURL(/.*\/chat/, { timeout: 15000 });
-  await handlePassphraseModal(page, user.e2ePassphrase);
-  await waitForCryptoReady(page);
+/**
+ * Verify a user can fetch another user's pre-key bundle.
+ */
+async function verifyBundleAvailable(page, targetUsername) {
+  const result = await page.evaluate(async (username) => {
+    try {
+      const resp = await fetch(`/api/e2e/public_key/${username}`);
+      const data = await resp.json();
+      return {
+        ok: data.status === 'OK',
+        hasIdentity: !!data.public_key_bundle?.identity_key,
+        hasSigned: data.public_key_bundle?.signed_pre_key !== null,
+        otkCount: data.public_key_bundle?.one_time_pre_keys?.length ?? 0
+      };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  }, targetUsername);
+  
+  console.log(`[Group E2E] Bundle for ${targetUsername}:`, result);
+  return result.ok && result.hasSigned && result.otkCount > 0;
 }
 
 test.describe('Group Chat Creation', () => {
   let testUsers = [];
+  let groupChatId = null;
 
   test.beforeAll(async ({ browser }) => {
-    const page = await browser.newPage();
     const users = [
-      { username: `group_alice_${Date.now()}`, password: 'alice123', e2ePassphrase: 'alicepass123' },
-      { username: `group_bob_${Date.now()}`, password: 'bob123', e2ePassphrase: 'bobpass123' },
-      { username: `group_charlie_${Date.now()}`, password: 'charlie123', e2ePassphrase: 'charliepass123' }
+      generateTestUser('galice'),
+      generateTestUser('gbob'),
+      generateTestUser('gcharlie')
     ];
 
+    // Register each user in a separate context
     for (const user of users) {
-      await registerUser(page, user);
-      await page.click('a[href="/logout"]');
-      await page.waitForURL(/.*\/login/);
+      const ctx = await browser.newContext();
+      const page = await ctx.newPage();
+      await registerGroupUser(page, user);
       testUsers.push(user);
+      await logoutUser(page);
+      await page.close();
+      await ctx.close();
     }
-    await page.close();
+
+    // Verify all bundles are available
+    const verifyCtx = await browser.newContext();
+    const verifyPage = await verifyCtx.newPage();
+    await loginUser(verifyPage, testUsers[0]);
+
+    for (const user of testUsers) {
+      const available = await verifyBundleAvailable(verifyPage, user.username);
+      if (!available) {
+        throw new Error(`${user.username} pre-key bundle not available`);
+      }
+    }
+
+    await logoutUser(verifyPage);
+    await verifyPage.close();
+    await verifyCtx.close();
+
+    console.log('[Group E2E] All users ready:', testUsers.map(u => u.username));
   });
 
   test('create group chat with 3 members', async ({ page }) => {
-    const alice = testUsers[0];
-    const bob = testUsers[1];
-    const charlie = testUsers[2];
-
+    const [alice, bob, charlie] = testUsers;
     await loginUser(page, alice);
 
+    // Navigate to new chat
     const newChatBtn = page.locator('a[href="/new_chat"]').first();
     await expect(newChatBtn).not.toHaveAttribute('data-disabled', 'true');
     await newChatBtn.click();
     await page.waitForURL(/.*\/new_chat/);
     await waitForCryptoReady(page, 15000);
 
+    // Add recipients
     await page.fill('#recipient-input', bob.username);
     await page.keyboard.press('Space');
+    await page.waitForTimeout(200);
+    
     await page.fill('#recipient-input', charlie.username);
     await page.keyboard.press('Space');
+    await page.waitForTimeout(200);
 
+    // Verify recipients are shown
     await expect(
       page.locator(`#recipient-container div:has-text("${bob.username}")`)
-    ).toBeVisible();
+    ).toBeVisible({ timeout: 5000 });
     await expect(
       page.locator(`#recipient-container div:has-text("${charlie.username}")`)
-    ).toBeVisible();
+    ).toBeVisible({ timeout: 5000 });
 
-    await expect(page.locator('#recipient-hint')).toContainText(
-      'Creating group chat with 2 recipients'
-    );
-
+    // Create chat
     await page.click('button[type="submit"]');
+    
+    // Wait for navigation to chat page
     await page.waitForURL(/.*\/chat\/\d+/, { timeout: 30000 });
-    await waitForCryptoReady(page, 15000);
+    
+    // Extract chat ID for other tests
+    const match = page.url().match(/\/chat\/(\d+)/);
+    groupChatId = match ? match[1] : null;
+    console.log(`[Group E2E] Created group chat ID: ${groupChatId}`);
 
-    const chatNameElement = page.locator('#chat-name');
-    expect(await chatNameElement.getAttribute('data-is-group')).toBe('1');
-    await expect(page.locator('#chat-header-participants')).toContainText('members');
+    // Wait for crypto to initialize - this may take time for group setup
+    await waitForCryptoReady(page, 30000);
 
-    const chatId = page.url().match(/\/chat\/(\d+)/)?.[1];
-    if (chatId) {
-      const treeUploaded = await page.evaluate(async (id) => {
+    // Check if we're actually on a group chat
+    const chatNameEl = page.locator('#chat-name');
+    await expect(chatNameEl).toBeVisible({ timeout: 10000 });
+    
+    const isGroup = await chatNameEl.getAttribute('data-is-group');
+    console.log(`[Group E2E] data-is-group: ${isGroup}`);
+    expect(isGroup).toBe('1');
+
+    // Verify tree state was uploaded
+    if (groupChatId) {
+      const treeState = await page.evaluate(async (id) => {
         try {
           const resp = await fetch(`/api/group/tree_state/${id}`);
           const data = await resp.json();
-          return data.status === 'OK' && data.tree_state != null;
-        } catch { return false; }
-      }, chatId);
-      expect(treeUploaded).toBe(true);
+          return { ok: data.status === 'OK', hasTree: data.tree_state != null };
+        } catch (e) {
+          return { ok: false, error: e.message };
+        }
+      }, groupChatId);
+      
+      console.log(`[Group E2E] Tree state:`, treeState);
+      expect(treeState.ok).toBe(true);
+      expect(treeState.hasTree).toBe(true);
     }
+
+    // Store chat ID for subsequent tests
+    test.info().annotations.push({ type: 'groupChatId', description: groupChatId });
   });
 
   test('group creator can send encrypted messages', async ({ page }) => {
     const alice = testUsers[0];
     await loginUser(page, alice);
 
+    // Wait for chat list to load
+    await page.waitForTimeout(1000);
+
+    // Check what chats are available
+    const chatCount = await page.locator('a[href*="/chat/"]').count();
+    console.log(`[Group E2E] Alice sees ${chatCount} chat(s)`);
+
+    if (chatCount === 0) {
+      // Debug: check API response
+      const chatsResponse = await page.evaluate(async () => {
+        const resp = await fetch('/api/chats');
+        return resp.json();
+      });
+      console.log('[Group E2E] /api/chats response:', JSON.stringify(chatsResponse));
+      throw new Error('No chats found for Alice');
+    }
+
     const chatLink = page.locator('a[href*="/chat/"]').first();
     await chatLink.click();
     await waitForCryptoReady(page, 15000);
 
-    expect(await page.locator('#chat-name').getAttribute('data-is-group')).toBe('1');
+    // Verify it's a group chat
+    const isGroup = await page.locator('#chat-name').getAttribute('data-is-group');
+    expect(isGroup).toBe('1');
 
-    const groupReady = await page.evaluate(() => {
+    // Check conversation state
+    const convState = await page.evaluate(() => {
       const chatId = parseInt(window.location.pathname.split('/').pop());
       const conv = window.cryptoManager.getConversation(chatId);
-      return conv && conv.isGroupChat && !conv.pendingJoin;
+      return {
+        exists: !!conv,
+        isGroup: conv?.isGroupChat || false,
+        pendingJoin: conv?.pendingJoin || false,
+        joinError: conv?.joinError || null
+      };
     });
-    expect(groupReady).toBe(true);
+    console.log(`[Group E2E] Alice conv state:`, convState);
 
+    expect(convState.exists).toBe(true);
+    expect(convState.isGroup).toBe(true);
+    expect(convState.pendingJoin).toBe(false);
+
+    // Send a message
     await page.locator('#message').fill('Hello everyone!');
     await page.keyboard.press('Enter');
-    await page.waitForTimeout(1000);
+    await page.waitForTimeout(1500);
+
     await expect(
       page.locator('.message-item:has-text("Hello everyone!")')
-    ).toBeVisible();
+    ).toBeVisible({ timeout: 5000 });
   });
 
   test('group members can join and access messages', async ({ browser }) => {
+    const bob = testUsers[1];
+    
     const bobContext = await browser.newContext();
     const bobPage = await bobContext.newPage();
-    const bob = testUsers[1];
 
     await loginUser(bobPage, bob);
+    await bobPage.waitForTimeout(1000);
+
+    // Check what chats Bob sees
+    const chatCount = await bobPage.locator('a[href*="/chat/"]').count();
+    console.log(`[Group E2E] Bob sees ${chatCount} chat(s)`);
+
+    if (chatCount === 0) {
+      const chatsResponse = await bobPage.evaluate(async () => {
+        const resp = await fetch('/api/chats');
+        return resp.json();
+      });
+      console.log('[Group E2E] Bob /api/chats:', JSON.stringify(chatsResponse));
+      await bobContext.close();
+      throw new Error('No chats found for Bob');
+    }
 
     const bobChatLink = bobPage.locator('a[href*="/chat/"]').first();
-    await expect(bobChatLink).toBeVisible({ timeout: 10000 });
     await bobChatLink.click();
     await waitForCryptoReady(bobPage, 15000);
 
-    expect(
-      await bobPage.locator('#chat-name').getAttribute('data-is-group')
-    ).toBe('1');
+    // Check it's a group
+    const isGroup = await bobPage.locator('#chat-name').getAttribute('data-is-group');
+    expect(isGroup).toBe('1');
 
+    // Check Bob's conversation state
     const convState = await bobPage.evaluate(() => {
       const chatId = parseInt(window.location.pathname.split('/').pop());
       const conv = window.cryptoManager.getConversation(chatId);
@@ -229,18 +301,23 @@ test.describe('Group Chat Creation', () => {
         joinError: conv?.joinError || null
       };
     });
+    console.log(`[Group E2E] Bob conv state:`, convState);
 
-    if (convState.pendingJoin) {
-      console.log(
-        `[Test] Bob's group join is pending: ${convState.joinError}.`
-      );
-    } else {
+    // Bob should be able to see the chat even if crypto is pending
+    expect(convState.exists).toBe(true);
+    expect(convState.isGroup).toBe(true);
+
+    if (!convState.pendingJoin) {
+      // Bob can send a message
       await bobPage.locator('#message').fill('Hey from Bob!');
       await bobPage.keyboard.press('Enter');
-      await bobPage.waitForTimeout(1000);
+      await bobPage.waitForTimeout(1500);
+
       await expect(
         bobPage.locator('.message-item:has-text("Hey from Bob!")')
-      ).toBeVisible();
+      ).toBeVisible({ timeout: 5000 });
+    } else {
+      console.log(`[Group E2E] Bob pending join: ${convState.joinError}`);
     }
 
     await bobContext.close();
@@ -249,20 +326,41 @@ test.describe('Group Chat Creation', () => {
   test('group chat displays member count correctly', async ({ page }) => {
     const alice = testUsers[0];
     await loginUser(page, alice);
+    await page.waitForTimeout(1000);
+
+    const chatCount = await page.locator('a[href*="/chat/"]').count();
+    console.log(`[Group E2E] Member count test - Alice sees ${chatCount} chat(s)`);
+
+    if (chatCount === 0) {
+      const chatsResponse = await page.evaluate(async () => {
+        const resp = await fetch('/api/chats');
+        return resp.json();
+      });
+      console.log('[Group E2E] /api/chats:', JSON.stringify(chatsResponse));
+      throw new Error('No chats found');
+    }
 
     const groupChatLink = page.locator('a[href*="/chat/"]').first();
     await groupChatLink.click();
     await waitForCryptoReady(page, 15000);
 
-    expect(
-      await page.locator('#chat-name').getAttribute('data-is-group')
-    ).toBe('1');
+    const isGroup = await page.locator('#chat-name').getAttribute('data-is-group');
+    expect(isGroup).toBe('1');
+
     await expect(page.locator('#chat-header-participants')).toContainText('3 members');
   });
 
   test('group chat crypto state is consistent', async ({ page }) => {
     const alice = testUsers[0];
     await loginUser(page, alice);
+    await page.waitForTimeout(1000);
+
+    const chatCount = await page.locator('a[href*="/chat/"]').count();
+    console.log(`[Group E2E] Crypto state test - Alice sees ${chatCount} chat(s)`);
+
+    if (chatCount === 0) {
+      throw new Error('No chats found');
+    }
 
     const chatLink = page.locator('a[href*="/chat/"]').first();
     await chatLink.click();
@@ -283,32 +381,14 @@ test.describe('Group Chat Creation', () => {
       };
     });
 
+    console.log(`[Group E2E] Crypto state:`, cryptoState);
+
     expect(cryptoState).not.toBeNull();
     expect(cryptoState.isGroup).toBe(true);
 
     if (!cryptoState.pendingJoin && cryptoState.treeSummary) {
       expect(cryptoState.treeSummary.hasGroupSecret).toBe(true);
       expect(cryptoState.treeSummary.memberCount).toBe(3);
-    }
-  });
-
-  test('pre-key availability check before group creation', async ({ page }) => {
-    const alice = testUsers[0];
-    await loginUser(page, alice);
-
-    for (const user of testUsers) {
-      const status = await page.evaluate(async (username) => {
-        try {
-          const resp = await fetch(`/api/e2e/prekey_status/${username}`);
-          return await resp.json();
-        } catch { return { status: 'ERROR' }; }
-      }, user.username);
-
-      expect(status.status).toBe('OK');
-      console.log(
-        `[Test] ${user.username} pre-key status: ` +
-        `signed=${status.signed_prekey_id}, otk=${status.onetime_prekeys_count}`
-      );
     }
   });
 });

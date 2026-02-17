@@ -1,140 +1,77 @@
 /**
- * API service functions.
+ * API service functions with consolidated fetch helper.
  */
 
-export async function fetchChats() {
-  const response = await fetch('/api/chats');
-  const data = await response.json();
-  if (data.status === 'OK') return data.chats;
-  throw new Error(data.message || 'Failed to fetch chats');
-}
-
-export async function fetchChat(chatId) {
-  const response = await fetch(`/api/chat/${chatId}`);
-  const data = await response.json();
-  if (data.status === 'OK') return data.chat;
-  throw new Error(data.message || 'Failed to fetch chat');
-}
-
-export async function createChat(participants, isGroup) {
-  const response = await fetch('/api/create_chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ participants, is_group: isGroup })
+async function apiRequest(url, options = {}) {
+  const response = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...options.headers },
+    ...options
   });
   const data = await response.json();
-  if (data.status === 'OK') return data.chat_id;
-  throw new Error(data.message || 'Failed to create chat');
-}
-
-export async function sendMessage(chatId, encryptedMessage, messageCounter, isGroup) {
-  const response = await fetch('/api/send_message', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      chat_id: chatId,
-      encrypted_message: encryptedMessage,
-      message_counter: messageCounter,
-      is_group: isGroup
-    })
-  });
-  const data = await response.json();
-  if (data.status !== 'OK') throw new Error(data.message || 'Failed to send message');
+  if (options.expectOk !== false && data.status !== 'OK' && !response.ok) {
+    throw new Error(data.message || 'Request failed');
+  }
   return data;
 }
 
-export async function updateChatName(chatId, name) {
-  const response = await fetch('/api/update_chat_name', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: chatId, name })
+async function apiGet(url) {
+  return apiRequest(url);
+}
+
+async function apiPost(url, body) {
+  return apiRequest(url, { method: 'POST', body: JSON.stringify(body) });
+}
+
+export async function fetchChats() {
+  const data = await apiGet('/api/chats');
+  return data.chats;
+}
+
+export async function fetchChat(chatId) {
+  const data = await apiGet(`/api/chat/${chatId}`);
+  return data.chat;
+}
+
+export async function createChat(participants, isGroup) {
+  const data = await apiPost('/api/create_chat', { participants, is_group: isGroup });
+  return data.chat_id;
+}
+
+export async function sendMessage(chatId, encryptedMessage, messageCounter, isGroup) {
+  return apiPost('/api/send_message', {
+    chat_id: chatId,
+    encrypted_message: encryptedMessage,
+    message_counter: messageCounter,
+    is_group: isGroup
   });
-  return response.json();
+}
+
+export async function updateChatName(chatId, name) {
+  return apiPost('/api/update_chat_name', { chat_id: chatId, name });
 }
 
 export async function addUserToChat(chatId, username) {
-  const response = await fetch('/api/add_user_to_chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: chatId, username })
-  });
-  return response.json();
+  return apiPost('/api/add_user_to_chat', { chat_id: chatId, username });
 }
 
 export async function removeUserFromChat(chatId, username) {
-  const response = await fetch('/api/remove_user_from_chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: chatId, username })
-  });
-  return response.json();
+  return apiPost('/api/remove_user_from_chat', { chat_id: chatId, username });
 }
 
-export async function fetchPublicKey(username) {
-  const response = await fetch(`/api/e2e/public_key/${username}`);
-  return response.json();
-}
+export const fetchPublicKey = (username) => apiGet(`/api/e2e/public_key/${username}`);
+export const fetchPassphraseSalt = (username) => apiGet(`/api/e2e/passphrase_salt/${username}`);
+export const fetchChatNonce = (chatId) => apiGet(`/api/e2e/chat_nonce/${chatId}`);
+export const fetchPreKeyStatus = (username) => apiGet(`/api/e2e/prekey_status/${username}`);
+export const fetchGroupTreeState = (chatId) => apiGet(`/api/group/tree_state/${chatId}`);
 
-export async function fetchPassphraseSalt(username) {
-  const response = await fetch(`/api/e2e/passphrase_salt/${username}`);
-  return response.json();
-}
+export const updateSignedPreKey = (username, signedPreKey) => 
+  apiPost('/api/e2e/update_signed_prekey', { username, signed_pre_key: signedPreKey });
 
-export async function fetchChatNonce(chatId) {
-  const response = await fetch(`/api/e2e/chat_nonce/${chatId}`);
-  return response.json();
-}
+export const addOneTimePreKeys = (username, keys) => 
+  apiPost('/api/e2e/add_onetime_prekeys', { username, one_time_pre_keys: keys });
 
-export async function fetchPreKeyStatus(username) {
-  const response = await fetch(`/api/e2e/prekey_status/${username}`);
-  return response.json();
-}
+export const uploadGroupTreeState = (chatId, treeState) => 
+  apiPost('/api/group/tree_state', { chat_id: chatId, tree_state: treeState });
 
-export async function updateSignedPreKey(username, signedPreKey) {
-  const response = await fetch('/api/e2e/update_signed_prekey', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, signed_pre_key: signedPreKey })
-  });
-  return response.json();
-}
-
-export async function addOneTimePreKeys(username, keys) {
-  const response = await fetch('/api/e2e/add_onetime_prekeys', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, one_time_pre_keys: keys })
-  });
-  return response.json();
-}
-
-export async function fetchGroupTreeState(chatId) {
-  const response = await fetch(`/api/group/tree_state/${chatId}`);
-  return response.json();
-}
-
-export async function uploadGroupTreeState(chatId, treeState) {
-  const response = await fetch('/api/group/tree_state', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: chatId, tree_state: treeState })
-  });
-  return response.json();
-}
-
-export async function submitTestResults(testType, results, markdown) {
-  const response = await fetch('/api/test/results', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ test_type: testType, results, markdown })
-  });
-  return response.json();
-}
-
-export async function fetchCurrentUser() {
-  const response = await fetch('/api/current_user');
-  if (response.ok) {
-    return response.json();
-  }
-  return { status: 'error' };
-}
+export const submitTestResults = (testType, results, markdown) => 
+  apiPost('/api/test/results', { test_type: testType, results, markdown });
