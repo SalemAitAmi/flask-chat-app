@@ -2,24 +2,22 @@
 __pycache__/
 *.pyc
 *.pyo
-
-# Flask instance folder
+.pytest_cache/
+# Flask instance folder (databases)
 instance/
-
 # Node.js dependencies
 node_modules/
-
 # Build output
 static/
-
 # npm lockfile
 package-lock.json
-
 # Log
 app.log
-
+# Persisted Flask session secret (generated on first start)
+secret.key
 # Test results
 test-results/
 test_results/
 playwright-report/
+blob-report/
 coverage/

@@ -1,80 +1,43 @@
 import logging
 import os
+from datetime import datetime, timezone
+
 from cryptography.fernet import Fernet
-from datetime import datetime, timedelta
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
 
 def setup_logging():
     logging.basicConfig(level=logging.DEBUG, filename='app.log', filemode='w',
                         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
     logging.info("Logging configured.")
 
-def generate_key():
-    return Fernet.generate_key()
 
-def encrypt_message(message, key):
-    f = Fernet(key)
-    return f.encrypt(message.encode()).decode()
-
-def decrypt_message(encrypted_message, key):
-    f = Fernet(key)
-    return f.decrypt(encrypted_message.encode()).decode()
-
-def get_key(filepath):
-    if os.path.exists(filepath):
-        with open(filepath, 'rb') as f:
-            key = f.read()
-            return key
-    else:
-        raise f"ERROR: key not found at file path\'{filepath}\'"
-    
-def get_date_header(msg_date, today):
-    """Get the appropriate date header for a message date."""
-    if msg_date == today:
-        return "Today"
-    elif msg_date == today - timedelta(days=1):
-        return "Yesterday"
-    elif msg_date > today - timedelta(days=7):
-        # Within the last week, show weekday
-        return msg_date.strftime('%A')
-    else:
-        # Older than a week, show Month-Day
-        return msg_date.strftime('%B %d')
-    
-def group_messages_by_date(conversation):
-    """Group messages by date and insert date headers."""
-    if not conversation:
-        return []
-    
-    today = datetime.now().date()
-    grouped_messages = []
-    current_date_header = None
-    
-    for msg in conversation:
-        # Get the date from the dateTime object
-        msg_date_str = msg['dateTime']['date']
-        msg_date = datetime.strptime(msg_date_str, '%Y-%m-%d').date()
-        
-        # Determine the appropriate date header
-        date_header = get_date_header(msg_date, today)
-        
-        # If this is a new date section, add a date header
-        if date_header != current_date_header:
-            grouped_messages.append({
-                'type': 'date_header',
-                'header': date_header
-            })
-            current_date_header = date_header
-        
-        # Add the message with a type indicator
-        msg['type'] = 'message'
-        grouped_messages.append(msg)
-    
-    return grouped_messages
-
-def get_utc_timestamp():
-    """Get current UTC timestamp in seconds since epoch."""
-    from datetime import datetime, timezone
+def get_utc_timestamp() -> int:
+    """Current UTC timestamp in seconds since epoch."""
     return int(datetime.now(timezone.utc).timestamp())
 
-if __name__ == '__main__':
-    print(generate_key().decode()) # Generate once and store manually (avoid accidental override)
+
+def load_or_create_secret_key(path: str) -> str:
+    """Persisted Flask SECRET_KEY so sessions survive restarts (see ARCHITECTURE.md §6.3)."""
+    if os.path.exists(path):
+        with open(path, 'rb') as f:
+            key = f.read().strip()
+            if key:
+                return key.decode()
+    key = Fernet.generate_key()
+    with open(path, 'wb') as f:
+        f.write(key)
+    return key.decode()
+
+
+def verify_ed25519(public_key_hex: str, message: bytes, signature_hex: str) -> bool:
+    """
+    Verify an Ed25519 signature. The server only ever verifies with *public*
+    keys it already stores; it never holds signing keys (ARCHITECTURE.md §2).
+    """
+    try:
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key_hex)).verify(
+            bytes.fromhex(signature_hex), message)
+        return True
+    except Exception:
+        return False

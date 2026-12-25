@@ -1,37 +1,33 @@
 /**
- * Global setup for Playwright E2E tests.
- * Resets the test database before each test session.
+ * Reset the TEST database before each Playwright run without deleting files
+ * (a running server keeps the SQLite file open; unlinking fails with EBUSY on Windows).
+ * `reset_db.py --test` is hard-coded to instance/test_chat_database.db.
  */
-
 import path from 'path';
-import fs from 'fs';
+import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const BASE_URL = 'http://127.0.0.1:9090';
+
+async function assertServerIsInTestMode() {
+  let data = null;
+  try {
+    const resp = await fetch(`${BASE_URL}/api/health`);
+    data = await resp.json();
+  } catch {
+    return;   // not running yet: Playwright starts `python app.py --test_db` itself
+  }
+  if (!data?.test_mode) {
+    throw new Error(`A server on ${BASE_URL} is running WITHOUT --test_db. ` +
+      'Stop it or restart it with `python app.py --test_db` before running E2E tests.');
+  }
+}
 
 export default async function globalSetup() {
-  console.log('\n🧹 Resetting test database...');
-  
-  const projectRoot = path.resolve(__dirname, '../..');
-  const instanceDir = path.join(projectRoot, 'instance');
-  const testDbPath = path.join(instanceDir, 'test_chat_database.db');
-  const testDbJournal = path.join(instanceDir, 'test_chat_database.db-journal');
-  const testDbWal = path.join(instanceDir, 'test_chat_database.db-wal');
-  const testDbShm = path.join(instanceDir, 'test_chat_database.db-shm');
-  
-  // Remove all database files
-  for (const file of [testDbPath, testDbJournal, testDbWal, testDbShm]) {
-    if (fs.existsSync(file)) {
-      try {
-        fs.unlinkSync(file);
-        console.log(`✓ Removed: ${path.basename(file)}`);
-      } catch (error) {
-        console.error(`✗ Failed to remove ${path.basename(file)}: ${error.message}`);
-      }
-    }
-  }
-  
-  console.log('✓ Test database reset complete');
-  console.log('ℹ Flask app will start with --test_db flag\n');
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+  await assertServerIsInTestMode();
+  const python = process.env.PYTHON || 'python';
+  const r = spawnSync(python, ['reset_db.py', '--test'], { cwd: root, encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`Test database reset failed (${python} reset_db.py --test):\n${r.stdout}\n${r.stderr}`);
+  console.log(r.stdout.trim());
 }

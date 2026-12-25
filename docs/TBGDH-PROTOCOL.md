@@ -1,511 +1,335 @@
-# TBGDH Group Chat Encryption Protocol
+# TBGDH v2 — Conversation Key Agreement Protocol
 
-## Overview
+TBGDH v2 ("Tree-Based Group Diffie-Hellman", version 2) is the protocol used for
+**every conversation**, implemented in `src/crypto/group/`. A *direct chat* is simply
+a conversation with two members; a *group chat* has three to sixteen.
 
-Tree-Based Group Diffie-Hellman (TBGDH) is a cryptographic protocol for establishing shared group secrets in asynchronous messaging environments. This implementation extends the basic TBGDH protocol with proxy branches and a synchronization mechanism for handling offline members in groups of any size.
+The tree is **TreeKEM-style**:
+* Internal node keys are hash-derived *path secrets*.
+* A committer encapsulates those secrets, using X25519 Diffie-Hellman, to the nodes on
+  its copath.
 
-## Table of Contents
+Offline members are placed at leaves keyed by a claimed pre-key they can re-derive.
+Membership is controlled by the conversation **creator** (the *owner*).
 
-1. [Tree Structure](#tree-structure)
-2. [Key Derivation](#key-derivation)
-3. [Proxy Branches](#proxy-branches)
-4. [Synchronization Protocol](#synchronization-protocol)
-5. [Message Encryption](#message-encryption)
-6. [Security Considerations](#security-considerations)
-7. [API Reference](#api-reference)
-
----
-
-## Tree Structure
-
-### Binary Tree Organization
-
-The TBGDH tree is a binary tree where:
-
-- **Leaf nodes** represent group members, storing their public/private key pairs
-- **Internal nodes** store derived keys computed from their children
-- **Root node** contains the final group secret used for message encryption
-
-```
-Example: 4-member group (Alice, Bob, Charlie, Dave)
-
-                    [Root]
-                   /      \
-              [N1]          [N2]
-             /    \        /    \
-          Alice  Bob   Charlie  Dave
-```
-
-### Node Types
-
-| Type | Description | Keys |
-|------|-------------|------|
-| `LEAF` | Actual group member | Public key always available; private key if online |
-| `INTERNAL` | Derived from children | Computed via ECDH of child keys |
-| `PROXY` | Placeholder for offline member | Temporary key encrypted for the target member |
-
-### Tree Properties
-
-- **Balanced**: The tree maintains approximate balance for optimal key computation
-- **Dynamic**: Members can be added or removed with tree restructuring
-- **Version-tracked**: Each modification increments the tree version
+Contents
+1. [Overview](#1-overview)
+2. [Tree](#2-tree)
+3. [Leaves, owner and membership authority](#3-leaves-owner-and-membership-authority)
+4. [Commits](#4-commits)
+5. [Building a commit](#5-building-a-commit)
+6. [Applying a commit](#6-applying-a-commit)
+7. [Epoch secrets, history chain and boundaries](#7-epoch-secrets-history-chain-and-boundaries)
+8. [Message format](#8-message-format)
+9. [Server rules](#9-server-rules)
+10. [Member and conversation lifecycle](#10-member-and-conversation-lifecycle)
+11. [Security properties](#11-security-properties)
+12. [Worked example](#12-worked-example)
+13. [API reference](#13-api-reference)
 
 ---
 
-## Key Derivation
+## 1. Overview
 
-### Internal Node Computation
+* Each conversation has an append-only **commit log** on the server. Commit `e`
+  creates **epoch `e`**; epochs have no gaps.
+* Every member rebuilds its state by **replaying the log** from epoch 0
+  (`GroupSession.applyAll`).
+* Commit types:
+  * `create`: epoch 0, by the creator only.
+  * `add` and `remove`: by the creator only.
+  * `update`: any member refreshes its own leaf.
+* Each commit contains:
+  * the structural change;
+  * the committer's fresh public path and encapsulations of path secrets;
+  * a self-encapsulation of the leaf secret;
+  * an optional wrap of the previous epoch secret (history);
+  * the resulting tree hash;
+  * an Ed25519 signature.
+* "Direct" (2 members) and "group" (≥ 3) are labels derived from the member count.
+  Adding a third member **promotes** a direct chat; removing down to two **demotes** a
+  group.
 
-Internal node keys are computed using Elliptic Curve Diffie-Hellman (ECDH) on the X25519 curve:
+## 2. Tree
 
-```
-For internal node N with left child L and right child R:
+### 2.1 Representation (`tree-math.js`, `tree.js`)
 
-N.privateKey = DH(L.privateKey, R.publicKey)
-             = DH(R.privateKey, L.publicKey)  // DH symmetry
-
-N.publicKey = G * N.privateKey  // Scalar multiplication on curve
-```
-
-### Group Secret Derivation
-
-The group secret is derived from the root node's private key using HKDF:
-
-```
-groupSecret = HKDF(
-    ikm: root.privateKey,
-    salt: empty,
-    info: "TBGDH_v1_GroupSecret:{groupId}:{version}",
-    length: 32
-)
-```
-
-### Message Key Derivation
-
-Each message uses a unique key derived from the group secret:
+Left-balanced binary tree in an array: leaf `i` is node `2i`, internal nodes are odd,
+`width = 2·leafCount − 1`. Standard MLS array-tree arithmetic. Example (4 leaves):
 
 ```
-messageKey = HKDF(
-    ikm: groupSecret,
-    salt: empty,
-    info: "TBGDH_v1_MessageKey:{groupId}:{version}:{counter}",
-    length: 32
-)
+          3
+       /     \
+      1       5
+     / \     / \
+    0   2   4   6        leaves: 0→a, 2→b, 4→c, 6→d
 ```
 
----
+A node is **blank** (`null`) or `{ publicKey, privateKey|null, leaf|null }`.
+The tree also carries `owner` (creator username). `serializePublic()` is
+`{ groupId, owner, nodes }`, and `hash()` is the SHA-256 of its canonical JSON.
 
-## Proxy Branches
+### 2.2 Operations
 
-### The Asynchronous Problem
+* `addLeaf`: first blank leaf slot or append. **The new leaf's direct path is
+  blanked.**
+* `blankLeaf`: the leaf and its direct path are blanked. Slots are never removed.
+* `resolution(x)`:
+  * `[x]` if non-blank;
+  * `[]` for a blank leaf;
+  * otherwise `resolution(left) ++ resolution(right)`.
 
-In asynchronous messaging, group creators may need to establish encryption with offline members. This creates a challenge:
+### 2.3 Private-key holdings
 
-```
-Scenario: Alice creates group with Bob (offline) and Charlie (offline)
+A member holds private keys for **the non-blank nodes on its own direct path**, and
+for nothing else. After `create`, only the creator's path is populated. Another
+member, e.g. leaf 6 above, holds its leaf and the root, while node 5 is blank until a
+member below it commits.
 
-Without proxy branches:
-- Alice can create: B1 = DH(Alice, Bob)
-- Alice CANNOT create: B2 = DH(B1, Charlie)
-  └─ Alice doesn't have B1's private key material
+### 2.4 Invariant
 
-With proxy branches:
-- Alice generates temporary key for each offline member
-- Keys are encrypted using X3DH-like protocol
-- Offline members decrypt and replace temporary keys when online
-```
+> For every non-blank node `N`, every member whose leaf is below `N` knows `N`'s
+> private key.
 
-### X3DH-Like Key Agreement
+Every operation preserves it:
+* **create:** internal nodes start blank.
+* **add:** the new leaf's path is blanked.
+* **remove:** the leaf and its path are blanked.
+* **update / path update:** new secrets are encapsulated to the resolution of every
+  copath node.
 
-Proxy branches use an X3DH-inspired protocol for key establishment:
+Consequence: the encapsulation addressed to a member is to a node whose private key it
+holds, and it is unique.
 
-```
-Alice (creator) → Bob (offline):
+## 3. Leaves, owner and membership authority
 
-1. Alice generates ephemeral key pair (eA.pub, eA.priv)
+Leaf metadata is `{ owner, signingKey, keyRef: { type, id } }`:
 
-2. Alice computes shared secrets:
-   DH1 = ECDH(eA.priv, Bob.identityKey)
-   DH2 = ECDH(eA.priv, Bob.signedPreKey)
-   DH3 = ECDH(eA.priv, Bob.oneTimePreKey)  // if available
+| `keyRef.type` | Meaning | Private key via |
+|---|---|---|
+| `otpk` | leaf initialised with a claimed one-time pre-key | `derivePreKey(identity,'otpk',id)` |
+| `spk` | signed pre-key (no OTPK available; also the creator's placeholder) | `derivePreKey(identity,'spk',id)` |
+| `leaf` | key generated by the owner in its own commit | the commit's `selfEncap` |
 
-3. Alice derives proxy key:
-   proxyKey = HKDF(DH1 || DH2 || DH3, groupId, "TBGDH_v1_ProxyAuth")
+* Committers verify pre-key signatures before building a leaf.
+* A member applying the commit that added it verifies the leaf carries its signing key
+  and its derived pre-key (`installMyPreKeyLeaf`).
 
-4. Alice generates branch key and encrypts:
-   branchKey = randomBytes(32)
-   encrypted = ChaCha20Poly1305(proxyKey, branchKey, nonce, AAD)
+**Owner.** `create` sets `tree.owner = committer`, and the owner is part of the tree
+hash. `applyStructure` enforces:
+* `add` and `remove` require `committer === tree.owner`;
+* `remove` cannot target the committer, so the owner cannot be removed.
 
-5. Alice stores:
-   - Proxy leaf with publicKey = G * branchKey
-   - ProxyBranchData with encrypted branchKey and metadata
-```
+`update` is allowed for any member. Clients enforce this independently of the server.
+A correctly signed `remove` by a non-owner member is rejected.
 
-### Proxy Verification
+## 4. Commits
 
-When Bob comes online:
-
-```
-1. Bob receives ProxyBranchData from server
-
-2. Bob computes shared secrets (reverse X3DH):
-   DH1 = ECDH(Bob.identityPrivate, eA.pub)
-   DH2 = ECDH(Bob.signedPreKeyPrivate, eA.pub)
-   DH3 = ECDH(Bob.oneTimePreKeyPrivate, eA.pub)
-
-3. Bob derives proxy key:
-   proxyKey = HKDF(DH1 || DH2 || DH3, groupId, "TBGDH_v1_ProxyAuth")
-
-4. Bob decrypts and verifies:
-   branchKey = ChaCha20Poly1305_decrypt(proxyKey, encrypted, nonce, AAD)
-
-5. Bob updates tree with verified branchKey
-```
-
----
-
-## Synchronization Protocol
-
-### The Multi-Member Challenge
-
-For groups larger than 3 members, a more complex synchronization is needed:
+A record is `{ body: string, signature: hex }`, where
+`signature = Ed25519(committer.sig, "GroupCommit|" ‖ body)`. The body string is stored
+verbatim by the server.
 
 ```
-5-member group initiated by Alice:
-
-                    [Root]
-                   /      \
-              [N1]          [N2]
-             /    \        /    \
-          [N3]   [N4]   Eve    (empty)
-         /   \   /   \
-      Alice Bob Carol Dave
-
-Problem: Alice can compute N3 = DH(Alice, Bob)
-         But Alice CANNOT compute N4 = DH(Carol, Dave)
-         Because Alice has no private key in Carol or Dave's subtree
-
-Solution: Synchronization Protocol
+v            2
+groupId      String(chat id)
+epoch        previous epoch + 1 (0 for create)
+committer    username
+type         "create" | "add" | "remove" | "update"
+target       username for add/remove, else null
+leaves       create: one record per initial member (committer included); add: [target]; else []
+path         { leafIndex, nodes: [{index, publicKey}], encaps: [{level, to, eph, nonce, ct}] }
+selfEncap    { keyRef: {type:"spk", id}, eph, nonce, ct }   leaf secret → committer's SPK
+history      null | { nonce, ct }                           epoch_{e-1} under epoch_e; null = boundary
+treeHash     hash of the public tree after applying this commit (includes owner)
+timestamp    ms
 ```
 
-### Sync Channel Architecture
+## 5. Building a commit (`buildCommit`)
 
-Each pair of group members establishes a secure sync channel:
+1. Clone the tree and apply the structural change (`applyStructure`, §3 rules).
+2. Let `path = [leaf, …, root]` be the committer's path.
+3. Draw `secret_0 = random(32)`. For each `i`:
+   * if `i > 0`: `secret_i = HKDF(secret_{i−1},"PathSecret")` and encapsulate
+     `secret_i` to every node in `resolution(sibling(path[i−1]))` with
+     `ctx = "groupId:epoch:r"`;
+   * node keys are `X25519(HKDF(secret_i,"NodeSecret"))`, published in `path.nodes`.
+4. Set the committer's `keyRef` to `leaf`.
+5. Compute `epochSecret = HKDF(secret_top,"EpochSecret","groupId:epoch")`.
+6. `selfEncap` = encapsulate `secret_0` to the committer's SPK.
+7. `history` = wrap of the previous epoch secret, **unless** the caller passes none.
+   `GroupSession.buildAdd(…, { shareHistory: false })` does this (§7).
+8. Compute `treeHash`; serialise and sign.
+
+`encapsulate(pub, s, ctx)`: `eph ← X25519`; `k = HKDF(X25519(eph,pub),"Encap",ctx)`;
+`AEAD_k(s, aad=ctx)`.
+
+## 6. Applying a commit (`applyCommit`)
+
+Every client runs the same procedure, including the committer and non-members
+replaying for structure. Failure throws `CommitError`.
+
+1. **Parse and validate** shape, version, `groupId`, and `epoch == session.epoch + 1`.
+2. **Authenticate.**
+   * The signing key is the committer's leaf key. For `create`, it is the key in the
+     committer's own leaf record.
+   * The manager additionally checks a `create` against the server key directory and
+     requires its committer to equal the server's recorded creator.
+   * The signature must verify.
+   * Non-members cannot commit.
+3. **Structure.** Apply `applyStructure`, including the **owner rule**. If my leaf was
+   just added, install my pre-key.
+4. **Publish path.**
+   * Require `path.leafIndex` to be the committer's leaf and `path.nodes` to match its
+     direct path exactly.
+   * Set the public keys.
+   * Set the committer's `keyRef = leaf`.
+5. **Derive** (members only).
+   * The committer decapsulates `selfEncap` with `SPK(id)` at level 0.
+   * Others decapsulate the unique encap whose `to` they hold.
+   * Derive upward. **Each derived public key must equal the published one.**
+   * Compute `epochSecret`.
+6. **Consistency:** `tree.hash() === body.treeHash`.
+7. **History:** if `epoch−1` is unknown and `history` is present, unwrap it. The
+   session continues down the chain until a boundary.
+
+## 7. Epoch secrets, history chain and boundaries (`epoch.js`)
 
 ```
-SyncChannel between Alice and Bob:
-
-1. Derive shared channel key:
-   channelKey = HKDF(
-       ECDH(Alice.priv, Bob.pub),
-       empty,
-       "TBGDH_v1_SyncChannel:{groupId}:{sorted(Alice,Bob)}"
-   )
-
-2. Encrypt sync messages:
-   encrypted = ChaCha20Poly1305(
-       channelKey,
-       message,
-       nonce,
-       AAD: "{groupId}:{sender}:{recipient}:{counter}"
-   )
+epochSecret_e = HKDF(rootPathSecret_e, "EpochSecret", "groupId:e")
+history_e     = AEAD(HKDF(epochSecret_e,"HistoryKey","groupId:e"), epochSecret_{e−1}, aad="groupId:e:history")
 ```
 
-### Branch Propagation Events
+* Existing members derive every epoch directly during replay. Only members who join
+  later use the history chain.
+* A newcomer unwraps backwards from its first epoch until it reaches a commit with
+  `history: null`: a **history boundary**.
 
-When a member computes a branch, they propagate it to others:
+Boundaries (policy in `CryptoManager.addMember`):
 
-```typescript
-interface BranchPropagationEvent {
-    eventType: 'branch_computed' | 'member_online';
-    groupId: string;
-    senderId: string;
-    targetNodeId: string;
-    branchPublicKey: string;          // Public component
-    encryptedPrivateKey: string;      // Private, encrypted per-recipient
-    treeVersion: number;
-    timestamp: number;
-    affectedNodes: string[];          // Parent nodes affected
+| Situation | `history` | Newcomer reads |
+|---|---|---|
+| `create` | null (nothing before) | from epoch 0 |
+| `add` to a conversation with ≥ 3 members (group) | wrapped | back to the most recent boundary (usually epoch 0) |
+| `add` to a 2-member conversation (**promotion**) | **null** | only from the promotion epoch: the 1:1 history is private |
+| `remove`, `update` | wrapped | n/a |
+
+Removed members keep the epochs they had and can never learn later ones.
+Messages are immutable; nothing is ever re-encrypted. Envelopes from epochs a member
+cannot read fail with `EnvelopeError` code `EPOCH_UNAVAILABLE`; the UI hides them
+behind a notice.
+
+## 8. Message format (`group-envelope.js`)
+
+```
+mk   = HKDF(epochSecret_e, "GroupMessage", "groupId:e:sender:counter")
+aad  = "groupId:e:sender:counter"
+envelope = { v:2, kind:"tbgdh", groupId, epoch:e, sender, counter, nonce, ciphertext,
+             signature: Ed25519(sender.sig, "GroupMessageSig|groupId|e|sender|counter|nonce|ciphertext") }
+```
+
+* The counter is per `(epoch, sender)` and is recovered from history.
+* Receivers verify the signature with the sender's signing key (TOFU, from the commit
+  that added them), then decrypt.
+* The server checks `kind == "tbgdh"` and `sender == session user`.
+
+## 9. Server rules (`app.commit_epoch`, `ChatDatabase.commitEpoch`)
+
+Route: `POST /api/chat/<id>/commit`; log: `GET /api/chat/<id>/epochs?since=`.
+
+| Check | Failure |
+|---|---|
+| caller is a participant | 403 |
+| signature valid under the caller's stored signing key | 400 |
+| `committer == caller`, `groupId == str(chat_id)` | 400 |
+| `epoch == current + 1` (0 when none) | **409 CONFLICT** (client syncs and retries) |
+| `create`, `add`, `remove` by the **conversation creator** only | 403 |
+| `create`: no epoch yet; leaf owners == participant set | 409 / 400 |
+| `add`: target exists, not a participant, < 16 members, `leaves == [target]` | 400 |
+| `remove`: target is a participant, ≠ committer, result ≥ 2 members | 400 |
+| `update`: no target, no leaves | 400 |
+
+On success, in one transaction:
+* the participant table is updated;
+* `is_group_chat = (count ≥ 3)` (promotion/demotion);
+* the commit is stored.
+
+Then:
+* `chat_epoch` is emitted;
+* a removed user is ejected from the room and receives `removed_from_chat`.
+
+## 10. Member and conversation lifecycle
+
+```
+(not in tree) ──create/add names me──▶ [pre-key leaf] ──first load: update──▶ [self-keyed leaf]
+                                             ▲                                     │ creator removes me
+                                             └──────── creator re-adds me ─── [removed] ◀┘
+
+conversation:  2 members (direct) ──creator adds──▶ ≥3 (group) ──creator removes down to 2──▶ direct
+```
+
+1. The **creator** calls `create_chat`, then bootstraps epoch 0 by claiming pre-keys
+   for everyone.
+   * Other participants who open the chat before that see status `empty`
+     ("waiting for the creator").
+   * They sync when `chat_epoch` arrives.
+2. Members **join** by replay and **refresh** their leaf automatically
+   (`update` on first successful load).
+3. Only the creator **adds/removes**. The creator cannot be removed and there is no
+   ownership transfer.
+4. Concurrent commits are resolved by the server's CAS plus `commitWithRetry`
+   (up to 3 attempts).
+
+## 11. Security properties
+
+| Property | Holds? | Why |
+|---|---|---|
+| Confidentiality vs. server | ✔ | only public keys, ciphertext, encapsulations |
+| Removed member reads later messages | ✘ (evicted) | its path is blanked; no encapsulation targets it |
+| Creator cryptographic privilege | none | committers know only their own path secrets; the creator's extra power is membership *authority* |
+| Non-creator changes membership | ✘ | rejected by every client and by the server |
+| Newcomer reads pre-promotion DM | ✘ | history boundary at promotion |
+| Newcomer reads group history | ✔ by design | history chain |
+| Sender authentication | ✔ | per-message Ed25519 |
+| Commit integrity | ✔ | signature, derived-vs-published keys, tree hash (includes owner) |
+| Post-compromise security after `update` | ✔ for that path | fresh random leaf secret |
+| Forward secrecy | ✘ by design | `selfEncap` makes state recoverable from the passphrase |
+| Deniability (also in direct chats) | ✘ | messages are signed |
+| DoS by a member | possible | a malformed but signed commit marks the conversation `error` on other clients |
+
+## 12. Worked example
+
+Alice creates `{alice, bob, carol, dave}`. Tree width 7; leaves 0/2/4/6 = a/b/c/d;
+owner = alice.
+
+**Epoch 0 (create).** Alice's path is `[0, 1, 3]`:
+* `secret_1` → `resolution(2) = [2]` (bob).
+* `secret_2` → `resolution(5) = [4, 6]` (node 5 is blank).
+* Bob derives nodes 1 and 3; Carol and Dave derive node 3.
+
+**Epoch 1 (update by bob).** Bob's path is `[2, 1, 3]`:
+* `secret_1` → `[0]` (alice).
+* `secret_2` → `[4, 6]`.
+
+**Epoch 2 (remove by alice, target bob).**
+* Leaf 2 and nodes 1 and 3 are blanked.
+* Alice's path `[0, 1, 3]`: `secret_1` → `resolution(2) = []` (no encapsulation);
+  `secret_2` → `[4, 6]`.
+* Bob knew nodes 2, 1 and 3. All are blanked or replaced, so bob is evicted.
+
+If Bob (not the owner) had tried the same remove, every client would reject it at
+step 3 of §6.
+
+## 13. API reference
+
+```js
+class GroupSession {
+  constructor({ chatId, username, identity })
+  status, kind, owner, isOwner, members, epoch, epochSecrets, signingKeys, joinedAt, removedAt
+  apply(record, { trustedSigningKeys })   applyAll(records, opts)
+  buildCreate({ leaves, signedPreKey })   buildAdd(leaf, spk, { shareHistory })   buildRemove(username, spk)   buildUpdate(spk)
+  seal(plaintext)  open(envelope)  noteOwnMessage(envelope)  needsLeafRefresh()  exportForWorker()  summary()
 }
-```
-
-### Complete Synchronization Flow
-
-```
-Example: Alice creates group with Bob, Carol, Dave (all initially offline)
-
-Phase 1: Group Creation
-├─ Alice creates tree structure
-├─ Alice generates proxy branches for Bob, Carol, Dave
-├─ Alice computes N3 using her key and Bob's proxy key
-├─ Alice CANNOT compute N4 (no private key for Carol/Dave subtree)
-└─ Tree state: partial (N4 and higher are unknown)
-
-Phase 2: Bob Comes Online
-├─ Bob decrypts his proxy branch key
-├─ Bob's leaf now has verified private key
-├─ Bob can compute N3 (but Alice already did)
-├─ Bob sends "member_online" event
-└─ Tree state: still partial (waiting for Carol or Dave)
-
-Phase 3: Carol Comes Online
-├─ Carol decrypts her proxy branch key
-├─ Carol computes N4 = DH(Carol, Dave's_proxy)
-├─ Carol creates BranchPropagationEvent:
-│   ├─ targetNodeId: N4
-│   ├─ branchPublicKey: N4.publicKey
-│   └─ encryptedPrivateKey: encrypted for Alice, Bob, Dave
-├─ Carol sends encrypted events via sync channels
-├─ Alice receives and decrypts N4.privateKey
-├─ Alice can now compute N1 = DH(N3, N4)
-├─ Alice can compute Root = DH(N1, Eve's_proxy_or_real)
-└─ Tree state: complete! Group secret available
-
-Phase 4: Dave Comes Online
-├─ Dave decrypts his proxy branch key
-├─ Dave receives propagated N4 from Carol
-├─ Dave can verify tree consistency
-└─ All members now have group secret
-```
-
-### Sync Manager State
-
-```typescript
-class BranchSyncManager {
-    pendingBranches: Map<nodeId, {
-        expectedComputer: memberId,
-        publicKey: Uint8Array,
-        waitingSince: timestamp
-    }>;
-    
-    resolvedBranches: Map<nodeId, {
-        computedBy: memberId,
-        privateKey?: Uint8Array,
-        publicKey: Uint8Array,
-        computedAt: timestamp
-    }>;
-    
-    syncChannels: Map<memberId, SyncChannel>;
-}
-```
-
----
-
-## Message Encryption
-
-### Encryption Process
-
-```
-1. Derive message key:
-   msgKey = tree.deriveMessageKey(counter)
-
-2. Encrypt with ChaCha20-Poly1305:
-   nonce = randomBytes(12)
-   AAD = "{groupId}:{treeVersion}:{counter}"
-   ciphertext = ChaCha20Poly1305.encrypt(msgKey, nonce, plaintext, AAD)
-
-3. Package message:
-   {
-       groupId: string,
-       treeVersion: number,
-       counter: number,
-       ciphertext: base64,
-       nonce: base64,
-       algorithm: "ChaCha20-Poly1305-TBGDH"
-   }
-```
-
-### Decryption Process
-
-```
-1. Verify tree version (warn if mismatch, may need sync)
-
-2. Derive message key:
-   msgKey = tree.deriveMessageKey(message.counter)
-
-3. Decrypt:
-   AAD = "{groupId}:{treeVersion}:{counter}"
-   plaintext = ChaCha20Poly1305.decrypt(msgKey, nonce, ciphertext, AAD)
-```
-
----
-
-## Security Considerations
-
-### Forward Secrecy
-
-- **One-time pre-keys**: Each proxy branch consumes a one-time pre-key, providing forward secrecy for initial key establishment
-- **Tree versioning**: Key derivation includes tree version, so member changes invalidate old keys
-- **Message counters**: Each message uses a unique derived key
-
-### Authentication
-
-- **AEAD**: All encryption uses ChaCha20-Poly1305 with authenticated associated data
-- **Signed pre-keys**: Ed25519 signatures on pre-keys prevent impersonation
-- **Sync channel authentication**: Pairwise ECDH ensures only intended recipients can decrypt
-
-### Replay Protection
-
-- **Sync message counters**: Each sync channel tracks message counters
-- **Message counters**: Each encrypted message has a counter in its AAD
-- **Timestamps**: Events include timestamps for freshness verification
-
-### Potential Vulnerabilities
-
-| Threat | Mitigation |
-|--------|------------|
-| Compromised pre-key | One-time pre-keys limit exposure |
-| Malicious tree update | Signature verification on propagation |
-| Offline member impersonation | X3DH verification with identity keys |
-| Replay attacks | Counter tracking and timestamps |
-
----
-
-## API Reference
-
-### TBGDHTree
-
-```javascript
-class TBGDHTree {
-    // Construction
-    buildTree(members, creatorId)
-    addMember(member)
-    removeMember(memberId)
-    
-    // Proxy operations
-    createProxyBranch(memberId, preKeyBundle, creatorPrivateKey)
-    verifyAndIntegrateProxy(proxyData, myKeys)
-    
-    // Synchronization
-    initializeSyncManager(localMemberId, localPrivateKey)
-    computeLocalBranches(localMemberId)
-    createSyncMessages(computedBranches)
-    processSyncMessage(encryptedMessage)
-    handleMemberOnline(memberId, verifiedPrivateKey)
-    
-    // Encryption
-    getGroupSecret()
-    deriveMessageKey(counter)
-    
-    // Serialization
-    serialize(includePrivate)
-    static deserialize(data)
-    
-    // Debugging
-    getTreeSummary()
-    getSyncStatus()
-}
-```
-
-### TBGDHGroupManager
-
-```javascript
-class TBGDHGroupManager {
-    // Group lifecycle
-    createGroup(groupId, members, creatorId, creatorKeyPair)
-    setupProxyBranches(groupId, preKeyBundles, creatorPrivateKey)
-    
-    // Member management
-    handleMemberJoin(groupId, member, preKeyBundle, myPrivateKey)
-    handleMemberLeave(groupId, memberId)
-    handleMemberOnline(groupId, memberId, verifiedPrivateKey)
-    
-    // Messaging
-    encryptGroupMessage(groupId, message, counter)
-    decryptGroupMessage(encryptedMessage)
-    
-    // Synchronization
-    initializeSync(groupId, localMemberId, localPrivateKey)
-    computeAndPropagateBranches(groupId, localMemberId)
-    processSyncMessage(groupId, encryptedMessage)
-    
-    // State management
-    getTree(groupId)
-    processUpdate(groupId, updateData, myKeys)
-    exportTreeState(groupId)
-    exportFullState(groupId, includePrivate)
-    getSyncStatus(groupId)
-}
-```
-
-### SyncChannel
-
-```javascript
-class SyncChannel {
-    constructor(groupId, localMemberId, remoteMemberId, localPrivateKey, remotePublicKey)
-    
-    encryptSyncMessage(message)  // Returns encrypted message object
-    decryptSyncMessage(encryptedMessage)  // Returns decrypted payload
-}
-```
-
-### BranchSyncManager
-
-```javascript
-class BranchSyncManager {
-    constructor(groupId, localMemberId)
-    
-    initializeSyncChannels(memberPublicKeys, localPrivateKey)
-    registerPendingBranch(nodeId, expectedComputer, proxyPublicKey)
-    resolveBranch(nodeId, computedBy, publicKey, privateKey)
-    createBranchPropagationMessages(nodeId, publicKey, privateKey, treeVersion, affectedNodes)
-    processSyncMessage(encryptedMessage)
-    getPendingBranchesForLocal()
-    exportState()
-}
-```
-
----
-
-## Implementation Files
-
-| File | Description | Lines |
-|------|-------------|-------|
-| `tbgdh-constants.js` | Protocol constants and enums | ~35 |
-| `tbgdh-node.js` | TBGDHNode and ProxyBranchData classes | ~182 |
-| `tbgdh-sync.js` | SyncChannel, BranchPropagationEvent, BranchSyncManager | ~506 |
-| `tbgdh-tree.js` | TBGDHTree class with sync integration | ~500 |
-| `tbgdh-manager.js` | TBGDHGroupManager coordinating class | ~246 |
-| `tbgdh.js` | Re-export aggregator | ~41 |
-
----
-
-## Example Usage
-
-```javascript
-import { TBGDHGroupManager } from './crypto/tbgdh.js';
-
-// Create group manager
-const manager = new TBGDHGroupManager();
-
-// Create group with 4 members
-const members = [
-    { id: 'alice', publicKey: alicePub, privateKey: alicePriv },
-    { id: 'bob', publicKey: bobPub, privateKey: null },
-    { id: 'carol', publicKey: carolPub, privateKey: null },
-    { id: 'dave', publicKey: davePub, privateKey: null }
-];
-
-// Initialize as Alice
-await manager.createGroup('group1', members, 'alice', aliceKeyPair);
-
-// Setup proxy branches for offline members
-await manager.setupProxyBranches('group1', preKeyBundles, aliceKeyPair.privateKey);
-
-// Initialize synchronization
-manager.initializeSync('group1', 'alice', aliceKeyPair.privateKey);
-
-// When a member computes branches, propagate them
-const result = manager.computeAndPropagateBranches('group1', 'alice');
-// result.syncMessages contains encrypted messages to send to each member
-
-// Encrypt a message (once group secret is available)
-if (result.hasGroupSecret) {
-    const encrypted = manager.encryptGroupMessage('group1', 'Hello everyone!', 1);
-    // Send encrypted to server for distribution
-}
-
-// When receiving sync message from another member
-const event = manager.processSyncMessage('group1', incomingSyncMessage);
-// Tree is automatically updated
+buildCommit({ tree, epoch, committer, type, target, leaves, previousEpochSecret, signedPreKey })
+applyCommit({ tree, record, me, expectedEpoch, trustedSigningKeys, knownEpochSecrets })
+class RatchetTree { owner; addLeaf, blankLeaf, resolution, directPathOf, findLeaf, members, setPublic, setKeys, setLeafMeta, clone, serializePublic, hash, static fromPublic }
 ```

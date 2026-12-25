@@ -29,13 +29,10 @@ export default function App() {
   const [route, setRoute] = useState(getRoute());
   const [chatId, setChatId] = useState(getChatId());
   const { isAuthenticated, isLoading } = useAuth();
-  const { passphraseNeeded, submitPassphrase, cancelPassphrase } = useCrypto();
+  const { passphrasePrompt, submitPassphrase, cancelPassphrase } = useCrypto();
 
   useEffect(() => {
-    const handlePopState = () => {
-      setRoute(getRoute());
-      setChatId(getChatId());
-    };
+    const handlePopState = () => { setRoute(getRoute()); setChatId(getChatId()); };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
@@ -45,7 +42,6 @@ export default function App() {
     setRoute(getRoute());
     setChatId(getChatId());
   };
-
   window.navigateTo = navigate;
 
   if (isLoading) {
@@ -61,45 +57,23 @@ export default function App() {
     );
   }
 
-  // Root and unknown paths redirect based on auth state
-  if (route === 'root') {
-    navigate(isAuthenticated ? '/chat' : '/login');
-    return null;
-  }
-
-  // Redirect unauthenticated users to login
-  if (!isAuthenticated && route !== 'login' && route !== 'register') {
-    navigate('/login');
-    return null;
-  }
+  if (route === 'root') { navigate(isAuthenticated ? '/chat' : '/login'); return null; }
+  if (!isAuthenticated && route !== 'login' && route !== 'register') { navigate('/login'); return null; }
 
   let content;
   switch (route) {
-    case 'login':
-      content = <LoginPage navigate={navigate} />;
-      break;
-    case 'register':
-      content = <RegisterPage navigate={navigate} />;
-      break;
-    case 'chat-select':
-      content = <ChatSelectPage navigate={navigate} />;
-      break;
-    case 'chat':
-      content = <ChatPage chatId={chatId} navigate={navigate} />;
-      break;
-    case 'new-chat':
-      content = <NewChatPage navigate={navigate} />;
-      break;
-    default:
-      content = <ErrorPage message="Page not found" navigate={navigate} />;
+    case 'login': content = <LoginPage navigate={navigate} />; break;
+    case 'register': content = <RegisterPage navigate={navigate} />; break;
+    case 'chat-select': content = <ChatSelectPage navigate={navigate} />; break;
+    case 'chat': content = <ChatPage chatId={chatId} navigate={navigate} />; break;
+    case 'new-chat': content = <NewChatPage navigate={navigate} />; break;
+    default: content = <ErrorPage message="Page not found" navigate={navigate} />;
   }
 
   return (
     <Layout>
       {content}
-      {passphraseNeeded && (
-        <PassphraseModal onSubmit={submitPassphrase} onCancel={cancelPassphrase} />
-      )}
+      {passphrasePrompt && <PassphraseModal retry={passphrasePrompt.retry} onSubmit={submitPassphrase} onCancel={cancelPassphrase} />}
     </Layout>
   );
 }

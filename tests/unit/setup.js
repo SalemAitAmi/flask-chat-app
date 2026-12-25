@@ -1,50 +1,30 @@
 import 'fake-indexeddb/auto';
-import { vi, beforeEach, afterEach } from 'vitest';
+import { webcrypto } from 'node:crypto';
+import { vi, beforeEach } from 'vitest';
 
-// Storage mocks
-let localStore = {};
-let sessionStore = {};
+// Real randomness for noble's randomBytes under jsdom.
+if (!globalThis.crypto?.getRandomValues) {
+  Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+}
 
-function makeStorageMock(store) {
+// Storage mocks (sessionStorage is used for the session user marker).
+function makeStorageMock() {
+  let store = {};
   return {
-    getItem: vi.fn((key) => store[key] ?? null),
-    setItem: vi.fn((key, value) => { store[key] = String(value); }),
-    removeItem: vi.fn((key) => { delete store[key]; }),
-    clear: vi.fn(() => { Object.keys(store).forEach(k => delete store[k]); }),
+    getItem: vi.fn((k) => store[k] ?? null),
+    setItem: vi.fn((k, v) => { store[k] = String(v); }),
+    removeItem: vi.fn((k) => { delete store[k]; }),
+    clear: vi.fn(() => { store = {}; }),
     get length() { return Object.keys(store).length; },
     key: vi.fn((i) => Object.keys(store)[i] ?? null)
   };
 }
+Object.defineProperty(globalThis, 'localStorage', { value: makeStorageMock(), writable: true });
+Object.defineProperty(globalThis, 'sessionStorage', { value: makeStorageMock(), writable: true });
 
-Object.defineProperty(global, 'localStorage', { value: makeStorageMock(localStore), writable: true });
-Object.defineProperty(global, 'sessionStorage', { value: makeStorageMock(sessionStore), writable: true });
+beforeEach(() => { localStorage.clear(); sessionStorage.clear(); });
 
-beforeEach(() => {
-  // Clear storage mocks before each test
-  Object.keys(localStore).forEach(k => delete localStore[k]);
-  Object.keys(sessionStore).forEach(k => delete sessionStore[k]);
-});
-
-// Crypto polyfill
-Object.defineProperty(global, 'crypto', {
-  value: {
-    getRandomValues: (arr) => {
-      for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
-      return arr;
-    }
-  }
-});
-
-// Text encoder/decoder
-global.TextEncoder = TextEncoder;
-global.TextDecoder = TextDecoder;
-
-// Base64
-global.btoa = (str) => Buffer.from(str, 'binary').toString('base64');
-global.atob = (str) => Buffer.from(str, 'base64').toString('binary');
-
-// Fetch mock
-global.fetch = vi.fn();
-
-// Performance
-if (!global.performance) global.performance = { now: () => Date.now() };
+globalThis.TextEncoder = TextEncoder;
+globalThis.TextDecoder = TextDecoder;
+if (!globalThis.btoa) globalThis.btoa = (s) => Buffer.from(s, 'binary').toString('base64');
+if (!globalThis.atob) globalThis.atob = (s) => Buffer.from(s, 'base64').toString('binary');

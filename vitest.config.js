@@ -17,22 +17,14 @@ export default defineConfig({
     globals: true,
     environment: 'jsdom',
     setupFiles: ['./tests/unit/setup.js'],
-    include: ['tests/**/*.test.js'],
-    testTimeout: 30000,
-    hookTimeout: 30000,
+    include: ['tests/unit/**/*.test.js'],
+    testTimeout: 60000,
+    hookTimeout: 60000,
     coverage: {
       provider: 'v8',
-      reporter: ['text', 'json', 'html'],
-      include: ['src/**/*.{js,jsx}'],
-      exclude: [
-        'src/main.jsx',
-        'src/components/**/*.{js,jsx}',
-        'src/context/**/*.{js,jsx}',
-        'src/hooks/**/*.{js,jsx}',
-        'src/services/**/*.{js,jsx}',
-        'src/**/*.test.{js,jsx}',
-        'node_modules/**'
-      ],
+      reporter: ['text', 'json', 'json-summary', 'html'],
+      include: ['src/crypto/**/*.js', 'src/services/api.js', 'src/utils/**/*.js'],
+      exclude: ['src/crypto/workers/decrypt.worker.js'],
       reportsDirectory: './coverage',
       reportOnFailure: true
     }
